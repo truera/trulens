@@ -1,6 +1,8 @@
 """Tests for deterministic (non-LLM) feedback metrics."""
 
+import pytest
 from trulens.feedback.deterministic import conversation_repetition
+from trulens.feedback.deterministic import judge_agreement
 from trulens.feedback.templates import conversation as templates_conversation
 
 
@@ -174,3 +176,119 @@ class TestConversationRepetition:
         ])
         score, _ = conversation_repetition(records)
         assert 0.0 <= score <= 1.0
+
+
+class TestJudgeAgreement:
+    def test_perfect_agreement(self):
+        kappa, meta = judge_agreement([1, 0, 1, 1, 0], [1, 0, 1, 1, 0])
+        assert kappa == 1.0
+        assert meta["observed_agreement"] == 1.0
+        assert meta["num_ratings"] == 5
+        assert meta["num_agreements"] == 5
+        assert meta["num_disagreements"] == 0
+
+    def test_chance_level_agreement(self):
+        # Both raters split 50/50 and agree on half the items, which is
+        # exactly what chance predicts from their marginals.
+        kappa, meta = judge_agreement([0, 0, 1, 1], [0, 1, 0, 1])
+        assert kappa == 0.0
+        assert meta["observed_agreement"] == 0.5
+        assert meta["expected_agreement"] == 0.5
+
+    def test_systematic_disagreement(self):
+        kappa, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert kappa == -1.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["num_disagreements"] == 4
+
+    def test_worked_example_multiclass(self):
+        # Hand-computed: 6 of 10 pairs agree; both marginals are
+        # (4, 4, 2) over (x, y, z), so expected agreement is
+        # (16 + 16 + 4) / 100 = 0.36 and kappa = 0.24 / 0.64 = 0.375.
+        ratings_a = ["x", "x", "x", "x", "y", "y", "y", "y", "z", "z"]
+        ratings_b = ["x", "x", "x", "y", "x", "y", "y", "z", "y", "z"]
+        kappa, meta = judge_agreement(ratings_a, ratings_b)
+        assert kappa == pytest.approx(0.375)
+        assert meta["observed_agreement"] == pytest.approx(0.6)
+        assert meta["expected_agreement"] == pytest.approx(0.36)
+        assert meta["categories"] == ["x", "y", "z"]
+        assert meta["confusion"]["x"] == {"x": 3, "y": 1, "z": 0}
+        assert meta["confusion"]["y"] == {"x": 1, "y": 2, "z": 1}
+        assert meta["confusion"]["z"] == {"x": 0, "y": 1, "z": 1}
+
+    def test_matches_scikit_learn(self):
+        from sklearn.metrics import cohen_kappa_score
+
+        cases = [
+            ([0, 1, 2, 2, 1, 0, 2, 1], [0, 1, 2, 1, 1, 0, 2, 2]),
+            (["a", "b", "a", "c", "b"], ["a", "a", "a", "c", "c"]),
+            ([1, 1, 0, 0, 1, 0], [1, 0, 0, 1, 1, 0]),
+        ]
+        for ratings_a, ratings_b in cases:
+            kappa, _ = judge_agreement(ratings_a, ratings_b)
+            assert kappa == pytest.approx(
+                cohen_kappa_score(ratings_a, ratings_b)
+            )
+
+    def test_constant_same_category_is_perfect_agreement(self):
+        # Chance-expected agreement is 1.0, so kappa is formally
+        # undefined (scikit-learn returns NaN); the documented
+        # convention here is 1.0, as the raters agreed on every item.
+        kappa, meta = judge_agreement([1, 1, 1], [1, 1, 1])
+        assert kappa == 1.0
+        assert meta["expected_agreement"] == 1.0
+
+    def test_constant_different_categories(self):
+        kappa, meta = judge_agreement([0, 0, 0], [1, 1, 1])
+        assert kappa == 0.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["expected_agreement"] == 0.0
+
+    def test_mismatched_lengths_raise(self):
+        with pytest.raises(ValueError, match="same length"):
+            judge_agreement([1, 0, 1], [1, 0])
+
+    def test_empty_ratings_raise(self):
+        with pytest.raises(ValueError, match="must not be empty"):
+            judge_agreement([], [])
+
+    def test_set_input_raises(self):
+        # A set has no pairing order, so it cannot be paired by item.
+        with pytest.raises(TypeError, match="must be a sequence"):
+            judge_agreement({1, 0, 1}, [1, 0, 1])
+
+    def test_string_input_raises(self):
+        # A bare string is one label, not a sequence of labels.
+        with pytest.raises(TypeError, match="must be a sequence"):
+            judge_agreement("pass", ["pass"])
+
+    def test_nan_label_raises(self):
+        with pytest.raises(ValueError, match="must not be NaN"):
+            judge_agreement([1.0, float("nan")], [1.0, 0.0])
+
+    def test_unhashable_label_raises(self):
+        with pytest.raises(TypeError, match="must be hashable"):
+            judge_agreement([[1], [0]], [[1], [0]])
+
+    def test_numpy_array_and_generator_inputs(self):
+        np = pytest.importorskip("numpy")
+        kappa, meta = judge_agreement(
+            np.array([1, 0, 1, 1]), iter([1, 0, 0, 1])
+        )
+        assert kappa == pytest.approx(0.5)
+        assert meta["num_ratings"] == 4
+
+    def test_category_used_by_one_rater_only(self):
+        kappa, meta = judge_agreement([1, 1], [1, 2])
+        assert kappa == 0.0
+        assert meta["categories"] == [1, 2]
+        assert meta["confusion"][2] == {1: 0, 2: 0}
+        assert meta["confusion"][1] == {1: 1, 2: 1}
+
+    def test_tuple_and_pandas_series_inputs(self):
+        pd = pytest.importorskip("pandas")
+        kappa, meta = judge_agreement((1, 0, 1), pd.Series([1, 0, 0]))
+        # Hand-computed: observed agreement 2/3; marginals (2, 1) and
+        # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4.
+        assert kappa == pytest.approx(0.4)
+        assert meta["num_ratings"] == 3
