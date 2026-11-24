@@ -283,6 +283,34 @@ def conversation_repetition(
     return (round(1.0 - worst_score, 4), meta)
 
 
+def _is_missing_rating(label: Any) -> bool:
+    """True when `label` is a missing rating rather than a category.
+
+    A rating is missing when it is None (the value TruLens records
+    for an evaluation that failed, was skipped, or has not run) or
+    when it is a not-a-number value in any spelling its container
+    carries. NaN is not equal to itself, so the self-inequality
+    test catches float, NumPy, and Decimal NaNs and pandas NaT at
+    every width; a comparison that returns a non-boolean missing
+    marker (pandas NA) counts as missing too. Ordinary labels,
+    strings included, are equal to themselves and never missing.
+    """
+    if label is None:
+        return True
+    if isinstance(label, float) and math.isnan(label):
+        return True
+    try:
+        unequal = label != label
+    except Exception:
+        return False
+    if isinstance(unequal, bool):
+        return unequal
+    try:
+        return bool(unequal)
+    except Exception:
+        return True
+
+
 def _validate_rating_pair(
     ratings_a: Sequence[Any], ratings_b: Sequence[Any]
 ) -> Tuple[List[Any], List[Any]]:
@@ -294,10 +322,12 @@ def _validate_rating_pair(
     single label rather than a sequence of them, so those are refused
     rather than silently mispaired. Other ordered iterables — tuples,
     NumPy arrays, pandas Series, generators — are materialized as
-    lists. Labels must be hashable so they can be counted, and NaN
-    labels are refused: NaN is not equal to itself, so two NaN ratings
-    could never count as an agreement and would corrupt the counts
-    without any sign of it.
+    lists. Labels must be hashable so they can be counted, and
+    missing labels are refused: a missing rating (None, or a
+    not-a-number value such as NaN in any spelling its container
+    carries) is not a category, so counting one would corrupt the
+    counts without any sign of it, and two missing ratings on the
+    same item would even count as an agreement.
     """
     materialized: List[List[Any]] = []
     for name, ratings in (
@@ -332,10 +362,11 @@ def _validate_rating_pair(
                 raise TypeError(
                     f"Ratings must be hashable; got {label!r}."
                 ) from None
-            if isinstance(label, float) and math.isnan(label):
+            if _is_missing_rating(label):
                 raise ValueError(
-                    "Ratings must not be NaN; NaN is not equal to "
-                    "itself, so NaN ratings cannot be counted."
+                    "Ratings must not be missing; a missing rating "
+                    "(None or a not-a-number value) is not a "
+                    "category, so missing ratings cannot be counted."
                 )
     return first, second
 
@@ -391,7 +422,10 @@ def judge_agreement(
     Args:
         ratings_a: The first rater's categorical labels, one per item,
             in item order. Labels may be any hashable values (strings,
-            ints, enums, ...).
+            ints, enums, ...). A label may not be missing: None and
+            not-a-number values (NaN in any spelling its container
+            carries, pandas NA, pandas NaT) raise instead of counting
+            as a category.
         ratings_b: The second rater's labels for the same items, in
             the same order.
 
@@ -409,7 +443,7 @@ def judge_agreement(
         TypeError: If either input is not a sequence of ratings, or a
             rating is unhashable.
         ValueError: If the sequences differ in length, are empty, or
-            contain a NaN rating.
+            contain a missing rating.
     """
     first, second = _validate_rating_pair(ratings_a, ratings_b)
     n = len(first)

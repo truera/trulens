@@ -263,7 +263,7 @@ class TestJudgeAgreement:
             judge_agreement("pass", ["pass"])
 
     def test_nan_label_raises(self):
-        with pytest.raises(ValueError, match="must not be NaN"):
+        with pytest.raises(ValueError, match="must not be missing"):
             judge_agreement([1.0, float("nan")], [1.0, 0.0])
 
     def test_unhashable_label_raises(self):
@@ -292,3 +292,34 @@ class TestJudgeAgreement:
         # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4.
         assert kappa == pytest.approx(0.4)
         assert meta["num_ratings"] == 3
+
+    def test_none_label_raises(self):
+        # None is the missing score TruLens records for a failed,
+        # skipped, or not yet run evaluation; it is not a category.
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(["pass", None], ["pass", "fail"])
+
+    def test_all_none_pair_raises(self):
+        # An all-None pair holds no ratings at all; it must not
+        # report perfect agreement.
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement([None, None], [None, None])
+
+    def test_float32_nan_label_raises(self):
+        np = pytest.importorskip("numpy")
+        ratings_a = np.array([1.0, 1.0], dtype=np.float32)
+        ratings_b = np.array([1.0, float("nan")], dtype=np.float32)
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(ratings_a, ratings_b)
+
+    def test_pandas_na_label_raises(self):
+        pd = pytest.importorskip("pandas")
+        ratings_b = pd.Series(["pass", pd.NA], dtype="string")
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(["pass", "fail"], ratings_b)
+
+    def test_nat_label_raises(self):
+        np = pytest.importorskip("numpy")
+        ratings = np.array(["2024-01-01", "NaT"], dtype="datetime64[D]")
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(ratings, ratings.copy())
