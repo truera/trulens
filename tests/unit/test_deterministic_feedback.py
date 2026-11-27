@@ -202,7 +202,7 @@ class TestJudgeAgreement:
         assert meta["num_disagreements"] == 4
 
     def test_worked_example_multiclass(self):
-        # Hand-computed: 6 of 10 pairs agree; both marginals are
+        # Computed by hand: 6 of 10 pairs agree; both marginals are
         # (4, 4, 2) over (x, y, z), so expected agreement is
         # (16 + 16 + 4) / 100 = 0.36 and kappa = 0.24 / 0.64 = 0.375.
         ratings_a = ["x", "x", "x", "x", "y", "y", "y", "y", "z", "z"]
@@ -231,7 +231,7 @@ class TestJudgeAgreement:
             )
 
     def test_constant_same_category_is_perfect_agreement(self):
-        # Chance-expected agreement is 1.0, so kappa is formally
+        # The agreement expected by chance is 1.0, so kappa is formally
         # undefined (scikit-learn returns NaN); the documented
         # convention here is 1.0, as the raters agreed on every item.
         kappa, meta = judge_agreement([1, 1, 1], [1, 1, 1])
@@ -288,7 +288,7 @@ class TestJudgeAgreement:
     def test_tuple_and_pandas_series_inputs(self):
         pd = pytest.importorskip("pandas")
         kappa, meta = judge_agreement((1, 0, 1), pd.Series([1, 0, 0]))
-        # Hand-computed: observed agreement 2/3; marginals (2, 1) and
+        # Computed by hand: observed agreement 2/3; marginals (2, 1) and
         # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4.
         assert kappa == pytest.approx(0.4)
         assert meta["num_ratings"] == 3
@@ -300,8 +300,8 @@ class TestJudgeAgreement:
             judge_agreement(["pass", None], ["pass", "fail"])
 
     def test_all_none_pair_raises(self):
-        # An all-None pair holds no ratings at all; it must not
-        # report perfect agreement.
+        # A pair in which every rating is None holds no ratings at
+        # all; it must not report perfect agreement.
         with pytest.raises(ValueError, match="must not be missing"):
             judge_agreement([None, None], [None, None])
 

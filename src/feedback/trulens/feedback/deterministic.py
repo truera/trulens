@@ -288,12 +288,13 @@ def _is_missing_rating(label: Any) -> bool:
 
     A rating is missing when it is None (the value TruLens records
     for an evaluation that failed, was skipped, or has not run) or
-    when it is a not-a-number value in any spelling its container
-    carries. NaN is not equal to itself, so the self-inequality
-    test catches float, NumPy, and Decimal NaNs and pandas NaT at
-    every width; a comparison that returns a non-boolean missing
-    marker (pandas NA) counts as missing too. Ordinary labels,
-    strings included, are equal to themselves and never missing.
+    when it is a value that is not a number, in any spelling its
+    container carries. NaN is not equal to itself, so the test of
+    inequality with itself catches float, NumPy, and Decimal NaNs
+    and pandas NaT at every width; a comparison that returns a
+    missing marker that is not a boolean (pandas NA) counts as
+    missing too. Ordinary labels, strings included, are equal to
+    themselves and never missing.
     """
     if label is None:
         return True
@@ -317,17 +318,18 @@ def _validate_rating_pair(
     """Materialize a pair of rating sequences as lists, or raise.
 
     Pairing is positional, so both inputs must be ordered sequences of
-    the same non-zero length. Sets and frozensets have no pairing order,
-    a mapping's keys are not a rating sequence, and a bare string is a
-    single label rather than a sequence of them, so those are refused
-    rather than silently mispaired. Other ordered iterables — tuples,
-    NumPy arrays, pandas Series, generators — are materialized as
-    lists. Labels must be hashable so they can be counted, and
-    missing labels are refused: a missing rating (None, or a
-    not-a-number value such as NaN in any spelling its container
-    carries) is not a category, so counting one would corrupt the
-    counts without any sign of it, and two missing ratings on the
-    same item would even count as an agreement.
+    the same length, and that length must not be zero. Sets and
+    frozensets have no pairing order, a mapping's keys are not a
+    rating sequence, and a bare string is a single label rather than
+    a sequence of them, so those are refused rather than silently
+    mispaired. Other ordered iterables (tuples, NumPy arrays, pandas
+    Series, generators) are materialized as lists. Labels must be
+    hashable so they can be counted, and missing labels are refused:
+    a missing rating (None, or a value that is not a number, such as
+    NaN in any spelling its container carries) is not a category, so
+    counting one would corrupt the counts without any sign of it,
+    and two missing ratings on the same item would even count as an
+    agreement.
     """
     materialized: List[List[Any]] = []
     for name, ratings in (
@@ -388,12 +390,12 @@ def judge_agreement(
 
     Unlike the [0.0, 1.0] feedback scores, kappa ranges over
     [-1.0, 1.0] by definition: 1.0 is perfect agreement, 0.0 is
-    chance-level agreement, and negative values are agreement below
-    chance (systematic disagreement). Callers aggregating or plotting
-    feedback scores should keep that range in mind: a negative kappa
-    is a real measurement, not an error or a missing value. When both
-    sequences are constant
-    on the same single category, the chance-expected agreement is 1.0
+    agreement at the level expected by chance, and negative values
+    are agreement below chance (systematic disagreement). Callers
+    aggregating or plotting feedback scores should keep that range
+    in mind: a negative kappa is a real measurement, not an error
+    or a missing value. When both sequences are constant on the
+    same single category, the agreement expected by chance is 1.0
     and kappa is formally undefined (scikit-learn returns NaN there);
     this function returns 1.0, since the raters did agree on every
     item. That convention applies only to that case.
@@ -423,9 +425,9 @@ def judge_agreement(
         ratings_a: The first rater's categorical labels, one per item,
             in item order. Labels may be any hashable values (strings,
             ints, enums, ...). A label may not be missing: None and
-            not-a-number values (NaN in any spelling its container
-            carries, pandas NA, pandas NaT) raise instead of counting
-            as a category.
+            values that are not a number (NaN in any spelling its
+            container carries, pandas NA, pandas NaT) raise instead
+            of counting as a category.
         ratings_b: The second rater's labels for the same items, in
             the same order.
 
@@ -435,7 +437,7 @@ def judge_agreement(
             and `expected_agreement` (the two proportions kappa is
             computed from), `num_ratings`, `num_agreements`,
             `num_disagreements`, `categories` (every label either rater
-            used, in first-appearance order), and `confusion`, the full
+            used, in order of first appearance), and `confusion`, the full
             count matrix as `{a_label: {b_label: count}}` including
             zero counts.
 
