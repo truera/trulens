@@ -31,6 +31,7 @@ Example:
 
 import logging
 import math
+import numbers
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -76,6 +77,10 @@ class ScoreDistributionReport:
         expected: Optional ground-truth scores aligned with ``predicted``;
             entries may be ``None`` when unavailable.
         num_bins: Number of histogram/calibration bins over ``[0, 1]``.
+
+    Raises:
+        TypeError: If ``num_bins`` is not an integer.
+        ValueError: If ``num_bins`` is less than 1.
     """
 
     def __init__(
@@ -84,6 +89,11 @@ class ScoreDistributionReport:
         expected: Optional[Sequence[Optional[float]]] = None,
         num_bins: int = DEFAULT_NUM_BINS,
     ):
+        if not isinstance(num_bins, numbers.Integral):
+            raise TypeError("num_bins must be a positive integer.")
+        if num_bins < 1:
+            raise ValueError("num_bins must be a positive integer.")
+
         self.predicted: np.ndarray = np.asarray(predicted, dtype=float)
         self.num_bins: int = num_bins
         if expected is None:

@@ -51,6 +51,15 @@ def test_score_on_a_bin_edge_falls_into_the_bin_it_starts():
     )
 
 
+def test_num_bins_must_be_a_positive_integer():
+    for num_bins in (0, -1):
+        with pytest.raises(ValueError, match="num_bins"):
+            ScoreDistributionReport([0.1, 0.5, 0.9], num_bins=num_bins)
+
+    with pytest.raises(TypeError, match="num_bins"):
+        ScoreDistributionReport([0.1, 0.5, 0.9], num_bins=2.5)
+
+
 def test_calibration_curve_reveals_miscalibration():
     # judge says ~0.9 for examples humans scored ~0.25
     predicted = [0.9, 0.9, 0.9, 0.1, 0.1, 0.1]
