@@ -162,6 +162,35 @@ def test_cot_context_relevance_includes_examples_in_the_default_prompt():
     )
 
 
+@pytest.mark.parametrize(
+    ("examples", "error"),
+    [
+        pytest.param(
+            ["unstructured example"],
+            "too many values to unpack",
+            id="missing-inputs-score-pair",
+        ),
+        pytest.param(
+            [({"question": "When do trains leave?"}, "invalid")],
+            "score",
+            id="invalid-score",
+        ),
+    ],
+)
+def test_cot_context_relevance_rejects_malformed_examples(examples, error):
+    """Invalid examples fail validation before the judge is called."""
+    provider = _provider()
+
+    with pytest.raises(ValueError, match=error):
+        provider.context_relevance_with_cot_reasons(
+            question=_QUESTION,
+            context=_CONTEXT,
+            examples=examples,
+        )
+
+    assert provider.system_prompts == []
+
+
 def test_cot_context_relevance_rejects_an_unsupported_scale():
     """Every other feedback function validates the scale through
     ``_determine_output_space``; the shortcut skipped that check too."""
