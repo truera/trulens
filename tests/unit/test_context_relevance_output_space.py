@@ -117,7 +117,10 @@ def test_both_context_relevance_variants_grade_on_the_same_scale(
     assert cot_score == pytest.approx(plain_score)
 
 
-def test_cot_context_relevance_keeps_the_default_prompt_on_the_default_scale():
+@pytest.mark.parametrize("examples", [None, []])
+def test_cot_context_relevance_keeps_the_default_prompt_on_the_default_scale(
+    examples,
+):
     """Guard against a fix that drops the default 0-3 prompt, which is a
     deliberate, more detailed one."""
     provider = _provider()
@@ -125,12 +128,38 @@ def test_cot_context_relevance_keeps_the_default_prompt_on_the_default_scale():
     score, _ = provider.context_relevance_with_cot_reasons(
         question=_QUESTION,
         context=_CONTEXT,
+        examples=examples,
     )
 
     assert provider.system_prompts[0] == (
         templates_rag.ContextRelevance.default_cot_prompt
     )
     assert score == pytest.approx(1.0)
+
+
+def test_cot_context_relevance_includes_examples_in_the_default_prompt():
+    """The default rubric and a caller's examples both reach the judge."""
+    provider = _provider()
+
+    score, reasons = provider.context_relevance_with_cot_reasons(
+        question=_QUESTION,
+        context=_CONTEXT,
+        examples=[
+            ({"question": "When do trains leave?", "context": "Cats."}, 0)
+        ],
+    )
+
+    (system_prompt,) = provider.system_prompts
+    rubric = templates_rag.ContextRelevance.default_cot_prompt
+    assert system_prompt.startswith(rubric)
+    example = system_prompt[len(rubric) :]
+    assert "When do trains leave?" in example
+    assert "Cats." in example
+    assert "Score: 0" in example
+    assert score == pytest.approx(1.0)
+    assert reasons["reason"] == (
+        "Criteria: the context answers the question\nSupporting Evidence: Paris"
+    )
 
 
 def test_cot_context_relevance_rejects_an_unsupported_scale():
