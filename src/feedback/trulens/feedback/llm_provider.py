@@ -793,7 +793,7 @@ class LLMProvider(core_provider.Provider):
         context: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -827,7 +827,8 @@ class LLMProvider(core_provider.Provider):
             context (str): Context related to the question.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -996,7 +997,7 @@ class LLMProvider(core_provider.Provider):
         context: Union[str, List[str]],
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1050,7 +1051,8 @@ class LLMProvider(core_provider.Provider):
                 metric does not resolve numeric markers. A string is used as-is.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -1097,7 +1099,7 @@ class LLMProvider(core_provider.Provider):
         context: Union[str, List[str]],
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1142,7 +1144,8 @@ class LLMProvider(core_provider.Provider):
                 metric does not resolve numeric markers. A string is used as-is.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -1194,7 +1197,7 @@ class LLMProvider(core_provider.Provider):
         response: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1225,7 +1228,8 @@ class LLMProvider(core_provider.Provider):
             response (str): The agent's response to the prompt.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -1274,7 +1278,7 @@ class LLMProvider(core_provider.Provider):
         response: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1306,7 +1310,8 @@ class LLMProvider(core_provider.Provider):
             response (str): The agent's response to the prompt.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -1360,7 +1365,7 @@ class LLMProvider(core_provider.Provider):
         text: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1389,7 +1394,8 @@ class LLMProvider(core_provider.Provider):
             text (str): The text to evaluate sentiment of.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -1433,7 +1439,7 @@ class LLMProvider(core_provider.Provider):
         text: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -1463,7 +1469,8 @@ class LLMProvider(core_provider.Provider):
             text (str): Text to evaluate.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -3348,7 +3355,7 @@ class LLMProvider(core_provider.Provider):
         statement: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 1,
         temperature: float = 0.0,
@@ -3389,7 +3396,8 @@ class LLMProvider(core_provider.Provider):
             statement (str): The answer, containing ``[N]`` citation markers.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 1.
             temperature (float): The temperature for the LLM response. Defaults to 0.0.
@@ -3435,7 +3443,7 @@ class LLMProvider(core_provider.Provider):
         statement: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 1,
         temperature: float = 0.0,
@@ -3453,7 +3461,8 @@ class LLMProvider(core_provider.Provider):
             statement (str): The answer, containing ``[N]`` citation markers.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 1.
             temperature (float): The temperature for the LLM response. Defaults to 0.0.
@@ -3500,7 +3509,7 @@ class LLMProvider(core_provider.Provider):
         statement: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[str] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         groundedness_configs: Optional[
             core_feedback.GroundednessConfigs
         ] = None,
@@ -3566,7 +3575,8 @@ class LLMProvider(core_provider.Provider):
             statement (str): The statement to check groundedness.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow.
-            examples (Optional[str]): Optional examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             groundedness_configs (Optional[core_feedback.GroundednessConfigs]): Configuration for groundedness evaluation. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
@@ -3721,7 +3731,7 @@ class LLMProvider(core_provider.Provider):
         question: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         groundedness_configs: Optional[
             core_feedback.GroundednessConfigs
         ] = None,
@@ -3769,7 +3779,8 @@ class LLMProvider(core_provider.Provider):
             question (str): The question to check answerability.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow.
-            examples (Optional[List[str]]): Optional examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             groundedness_configs (Optional[core_feedback.GroundednessConfigs]): Configuration for groundedness evaluation. Defaults to None.
             min_score_val (int): The minimum score value used by the LLM before normalization. Defaults to 0.
             max_score_val (int): The maximum score value used by the LLM before normalization. Defaults to 3.
