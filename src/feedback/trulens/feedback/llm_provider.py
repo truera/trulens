@@ -88,6 +88,35 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+_SCORE_PLACEHOLDER = re.compile(
+    r"(?<!\{)\{(min_score|max_score)(?::([^{}]*))?\}(?!\})"
+)
+
+
+def _fill_score_placeholders(
+    criteria: str, min_score: int, max_score: int
+) -> str:
+    """Fill `{min_score}` and `{max_score}` in criteria text.
+
+    An optional format spec is honoured, e.g. `{max_score:02d}`. Every other
+    brace, including user text such as `{user_name}` or `{{min_score}}`, is
+    kept as written.
+
+    Args:
+        criteria: Criteria text, possibly holding user-written text.
+        min_score: Value for `{min_score}`.
+        max_score: Value for `{max_score}`.
+
+    Returns:
+        The criteria text with the two placeholders filled.
+    """
+    values = {"min_score": min_score, "max_score": max_score}
+    return _SCORE_PLACEHOLDER.sub(
+        lambda match: format(values[match.group(1)], match.group(2) or ""),
+        criteria,
+    )
+
+
 _TURN_VERDICT_LINE = re.compile(
     r"^\W*turn\s*(\d+)\s*[:.)-]\s*\**\s*(adheres|breaks)\b\**\s*[-:–—]?\s*(.*)$",
     re.IGNORECASE,
@@ -1512,8 +1541,10 @@ class LLMProvider(core_provider.Provider):
             min_score_val=min_score_val, max_score_val=max_score_val
         )
 
-        criteria = criteria.format(
-            min_score=min_score_val, max_score=max_score_val
+        # Fill only the score placeholders; the criteria may hold user text
+        # with literal braces, which str.format would try to parse.
+        criteria = _fill_score_placeholders(
+            criteria, min_score_val, max_score_val
         )
 
         validated = templates_base.CriteriaOutputSpaceMixin.validate_criteria_and_output_space(
@@ -1569,8 +1600,10 @@ class LLMProvider(core_provider.Provider):
             min_score_val=min_score_val, max_score_val=max_score_val
         )
 
-        criteria = criteria.format(
-            min_score=min_score_val, max_score=max_score_val
+        # Fill only the score placeholders; the criteria may hold user text
+        # with literal braces, which str.format would try to parse.
+        criteria = _fill_score_placeholders(
+            criteria, min_score_val, max_score_val
         )
 
         validated = templates_base.CriteriaOutputSpaceMixin.validate_criteria_and_output_space(

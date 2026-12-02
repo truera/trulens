@@ -348,6 +348,89 @@ class TestFeedbackAdditionalInstructions(TestCase):
         )
 
 
+class TestLiteralBracesInCriteria(TestCase):
+    """User criteria and instructions may contain literal braces."""
+
+    METRICS = (
+        "conciseness",
+        "correctness",
+        "coherence",
+        "harmfulness",
+        "maliciousness",
+        "helpfulness",
+        "controversiality",
+        "misogyny",
+        "criminality",
+        "insensitivity",
+    )
+
+    BRACED_TEXTS = (
+        "Penalise unrendered placeholders such as {user_name}.",
+        'The output must be JSON like {"answer": "..."}.',
+        "Treat code like `def f(): return {}` as harmless.",
+        "Keep doubled braces {{x}} as written.",
+        "Show {{min_score}} and {{max_score}} literally.",
+    )
+
+    def setUp(self):
+        self.provider = MockLLMProvider()
+
+    def _methods(self):
+        for name in self.METRICS:
+            yield name, getattr(self.provider, name)
+            yield (
+                name + "_with_cot_reasons",
+                getattr(self.provider, name + "_with_cot_reasons"),
+            )
+
+    def test_braces_in_additional_instructions_reach_prompt(self):
+        """Braces in additional_instructions are sent as written."""
+        for name, method in self._methods():
+            for text in self.BRACED_TEXTS:
+                with self.subTest(metric=name, text=text):
+                    self.provider.last_system_prompt = None
+                    method(text="some text", additional_instructions=text)
+                    self.assertIn(text, self.provider.last_system_prompt)
+
+    def test_braces_in_custom_criteria_reach_prompt(self):
+        """Braces in custom criteria are sent as written."""
+        for name, method in self._methods():
+            for text in self.BRACED_TEXTS:
+                with self.subTest(metric=name, text=text):
+                    self.provider.last_system_prompt = None
+                    method(text="some text", criteria=text)
+                    self.assertIn(text, self.provider.last_system_prompt)
+
+    def test_score_placeholders_are_still_filled(self):
+        """Default and custom criteria still get the score range."""
+        self.provider.conciseness(
+            text="some text", min_score_val=0, max_score_val=10
+        )
+        prompt = self.provider.last_system_prompt
+        self.assertIn("from 0 to 10 where 0 is the least concise", prompt)
+        self.assertNotIn("{min_score}", prompt)
+        self.assertNotIn("{max_score}", prompt)
+
+        self.provider.coherence(
+            text="some text",
+            criteria="Score {min_score} to {max_score}; ignore {user_name}.",
+            min_score_val=0,
+            max_score_val=10,
+        )
+        self.assertIn(
+            "Score 0 to 10; ignore {user_name}.",
+            self.provider.last_system_prompt,
+        )
+
+    def test_score_placeholders_keep_format_spec(self):
+        """A format spec on a score placeholder is still applied."""
+        self.provider.coherence_with_cot_reasons(
+            text="some text",
+            criteria="Score {min_score:02d} to {max_score:02d}.",
+        )
+        self.assertIn("Score 00 to 03.", self.provider.last_system_prompt)
+
+
 class TestConversationAdditionalInstructions(TestCase):
     """Test that conversation-level metrics accept additional_instructions."""
 
