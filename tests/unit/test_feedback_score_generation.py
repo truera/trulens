@@ -116,3 +116,53 @@ def test_re_configured_rating_keeps_out_of_phrasing(test_input, expected):
     assert result == expected, (
         f"Failed on {test_input}: expected {expected}, got {result}"
     )
+
+
+# The binary prompt (templates.base.BINARY_0_1_PROMPT) asks for "0 or 1", so a
+# judge that repeats it writes "Score (0 or 1): 1". A bracketed scale used as a
+# label (followed by ":") may also use "/" or ",".
+echoed_scale_data = [
+    ("Score (0 or 1): 1", 0, 1, 1),
+    ("0 or 1: 1", 0, 1, 1),
+    ("Score (0/1): 1", 0, 1, 1),
+    ("Score [0, 3]: 2", 0, 3, 2),
+    ("Score (0 / 10): 8", 0, 10, 8),
+]
+
+
+@pytest.mark.parametrize("test_input,lo,hi,expected", echoed_scale_data)
+def test_re_configured_rating_ignores_an_echoed_scale(
+    test_input, lo, hi, expected
+):
+    """The bounds of a scale written with "or", "/" or "," are not ratings."""
+
+    result = feedback_generated.re_configured_rating(test_input, lo, hi)
+
+    assert result == expected, (
+        f"Failed on {test_input}: expected {expected}, got {result}"
+    )
+
+
+# Shapes that look similar but are a rating, so they keep the old reading.
+not_a_scale_data = [
+    ("Score: 0 or maybe 1", 0, 1, 0),
+    ("Score: 0/1", 0, 1, 0),
+    ("Score: 1/1", 0, 1, 1),
+    ("Score: 8/10", 0, 10, 8),
+    ("Score: 0, 3 is too high", 0, 3, 0),
+    ("Score: (0/1); 1 citation is unsupported", 0, 1, 0),
+    ("Score: [0, 3], 2 claims checked", 0, 3, 0),
+]
+
+
+@pytest.mark.parametrize("test_input,lo,hi,expected", not_a_scale_data)
+def test_re_configured_rating_keeps_a_fraction_or_list_rating(
+    test_input, lo, hi, expected
+):
+    """ "0/1" or "0, 3" not used as a label can be the rating, so it stays."""
+
+    result = feedback_generated.re_configured_rating(test_input, lo, hi)
+
+    assert result == expected, (
+        f"Failed on {test_input}: expected {expected}, got {result}"
+    )
