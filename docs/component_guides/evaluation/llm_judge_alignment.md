@@ -467,6 +467,10 @@ model_report.print_matrix()
 Pairwise agreement does not establish correctness. Include `expected_score`
 labels and inspect `ground_truth_metrics()` before replacing a production judge.
 Always run variants on the same rows and inspect skipped rows.
+A reply that cannot be parsed into a score leaves that row out of every number
+in the report. `report.unparsable` and the `unparsable` column of
+`ground_truth_metrics()` count them per judge, and `report.rows_dropped` counts
+the rows left out, so a judge that dropped rows is not mistaken for a clean one.
 
 JudgeBench demonstrates why this distinction matters: strong judges can perform
 near chance on challenging pairs with verifiable factual, logical, mathematical,
