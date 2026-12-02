@@ -153,6 +153,7 @@ def _highlight_variance(row: pd.Series):
 def _render_advanced_filters(
     query_col: pd.DataFrame,
     feedback_cols: List[str],
+    app_versions: List[str],
 ):
     def handle_add_clause():
         st.session_state[f"{page_name}.record_filter.n_clauses"] = (
@@ -176,10 +177,11 @@ def _render_advanced_filters(
             label_visibility="collapsed",
             key=f"{page_name}.record_filter.clause_{idx}.sort_by",
         )
+        metric_cols = {
+            f"{feedback_col}_{version}": version for version in app_versions
+        }
         relevant_app_versions = [
-            col[len(feedback_col) + 1 :]
-            for col in query_col.columns
-            if col.startswith(feedback_col)
+            metric_cols[col] for col in query_col.columns if col in metric_cols
         ]
 
         operator = st_cols[2].selectbox(
@@ -497,7 +499,7 @@ def _render_shared_records(
         st.warning("No shared records found.")
         return
 
-    _render_advanced_filters(query_col, feedback_cols)
+    _render_advanced_filters(query_col, feedback_cols, app_versions)
     query_col = st.session_state.get(
         f"{page_name}.record_filter.result", query_col
     )
@@ -510,19 +512,19 @@ def _render_shared_records(
     for feedback_col_name in feedback_cols:
         diff_col_name = f"{feedback_col_name} {col_suffix}"
         diff_cols.append(diff_col_name)
+        version_cols = list(
+            dict.fromkeys(
+                f"{feedback_col_name}_{version}" for version in app_versions
+            )
+        )
 
         if len(col_data) == 2:
             query_col[diff_col_name] = np.abs(
-                query_col
-                .iloc[:, query_col.columns.str.startswith(feedback_col_name)]
-                .diff(axis=1)
-                .iloc[:, 1]
+                query_col[version_cols].diff(axis=1).iloc[:, 1]
             )
         else:
             diff_col_name = feedback_col_name + " Std Dev"
-            query_col[diff_col_name] = query_col.iloc[
-                :, query_col.columns.str.startswith(feedback_col_name)
-            ].std(axis=1)
+            query_col[diff_col_name] = query_col[version_cols].std(axis=1)
 
     agg_diff_col = f"Mean {col_suffix}"
     query_col[agg_diff_col] = query_col[diff_cols].mean(axis=1)
