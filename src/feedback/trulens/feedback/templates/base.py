@@ -343,7 +343,13 @@ class CriteriaOutputSpaceMixin:
             and additional_instructions is None
             and output_space is None
         ):
-            return cls.system_prompt
+            prompt = cls.system_prompt
+            # Truthiness on purpose: an empty list keeps the default prompt as is.
+            if examples:
+                prompt += FewShotExamples.from_examples_list(
+                    examples
+                ).format_examples()
+            return prompt
 
         if criteria is None:
             final_criteria = cls.criteria_template.format(
