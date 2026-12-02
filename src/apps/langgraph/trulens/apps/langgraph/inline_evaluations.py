@@ -9,6 +9,7 @@ try:
 except ImportError:
     # Backwards compatibility with trulens-core < 2.5.0
     from trulens.core.feedback.feedback import Feedback as Metric
+from trulens.core.schema import feedback as feedback_schema
 from trulens.feedback.computer import _call_feedback_function
 from trulens.otel.semconv.constants import TRULENS_SPAN_END_CALLBACKS
 from trulens.otel.semconv.trace import SpanAttributes
@@ -78,6 +79,10 @@ class inline_evaluation:
                         input_id,
                         target_record_id,
                         None,
+                        combinations=(
+                            self._feedback.combinations
+                            or feedback_schema.FeedbackCombinations.PRODUCT
+                        ),
                     )
                 else:
                     # Call the feedback function without creating spans
