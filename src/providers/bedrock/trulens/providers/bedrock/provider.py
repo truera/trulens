@@ -16,7 +16,19 @@ _CLAUDE_NO_TEMPERATURE_PREFIXES = (
     "anthropic.claude-opus-4-8",
     "anthropic.claude-opus-5",
     "anthropic.claude-sonnet-5",
+    "anthropic.claude-haiku-5",
     "anthropic.claude-fable-5",
+)
+
+# Mistral models that still use the legacy text-completion schema (`prompt` in,
+# `outputs[0].text` out). Every other `mistral.*` model (Mistral Large 3,
+# Ministral 3, Magistral, ...) uses the chat schema (`messages` in,
+# `choices[0].message.content` out).
+_MISTRAL_LEGACY_PREFIXES = (
+    "mistral.mistral-7b",
+    "mistral.mixtral",
+    "mistral.mistral-large-2402",
+    "mistral.mistral-small-2402",
 )
 
 
@@ -144,16 +156,14 @@ class Bedrock(llm_provider.LLMProvider):
                 raise ValueError(
                     "`messages` argument must be supplied for Anthropic Bedrock models."
                 )
-            if messages[0]["role"] == "system":
-                system_prompt = messages[0]["content"]
-            _messages = messages[1:] if len(messages) > 1 else []
-
             anthropic_body = {
-                "system": system_prompt,
-                "messages": _messages,
+                "messages": messages,
                 "max_tokens": 4095,
                 "anthropic_version": "bedrock-2023-05-31",
             }
+            if messages[0]["role"] == "system":
+                anthropic_body["system"] = messages[0]["content"]
+                anthropic_body["messages"] = messages[1:]
             # Claude 4.5+ rejects `temperature` together with `top_p`, so only
             # `temperature` is sent, and not to the models that reject it.
             if not base_model_id.startswith(_CLAUDE_NO_TEMPERATURE_PREFIXES):
@@ -172,6 +182,17 @@ class Bedrock(llm_provider.LLMProvider):
                 "temperature": 0,
                 "topP": 1,
                 "maxTokens": 8191,
+            })
+
+        elif base_model_id.startswith("mistral") and not (
+            base_model_id.startswith(_MISTRAL_LEGACY_PREFIXES)
+        ):
+            body = json.dumps({
+                "messages": messages
+                or [{"role": "user", "content": messages_str}],
+                "temperature": 0,
+                "top_p": 1,
+                "max_tokens": 4095,
             })
 
         elif base_model_id.startswith("mistral"):
@@ -239,6 +260,12 @@ class Bedrock(llm_provider.LLMProvider):
                 "generations"
             )[0]["text"]
 
+        elif base_model_id.startswith("mistral") and not (
+            base_model_id.startswith(_MISTRAL_LEGACY_PREFIXES)
+        ):
+            response_body = json.loads(response.get("body").read())["choices"][
+                0
+            ]["message"]["content"]
         elif base_model_id.startswith("mistral"):
             response_body = json.loads(response.get("body").read()).get(
                 "outputs"

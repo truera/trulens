@@ -115,6 +115,55 @@ def test_conversation_to_prompt_records() -> None:
     )
 
 
+def test_conversation_to_prompt_indents_the_rest_of_a_multiline_message() -> (
+    None
+):
+    # Indenting a message's later lines keeps one such as `Note: ...` from
+    # reading as another speaker's line.
+    records = [
+        {"input": "Plan a day", "output": "Start early.\nNote: book ahead."},
+    ]
+    messages = [
+        {"role": "assistant", "content": "Start early.\nNote: book ahead."},
+        {"role": "critic", "content": "Too short."},
+    ]
+
+    assert templates_conversation.conversation_to_prompt(records) == (
+        "Turn 1 User: Plan a day\nTurn 1 Assistant: Start early.\n"
+        "  Note: book ahead."
+    )
+    assert templates_conversation.conversation_to_prompt(messages) == (
+        "Assistant: Start early.\n  Note: book ahead.\nCritic: Too short."
+    )
+
+
+def test_conversation_to_prompt_renders_tool_calls_between_turn_lines() -> None:
+    records = [
+        {"input": "Start", "output": "Ready"},
+        {
+            "input": "Search for the answer",
+            "tool_calls": [
+                {
+                    "name": "search",
+                    "arguments": '{"query": "answer"}',
+                    "result": "service unavailable",
+                    "error": "client_hook_error",
+                }
+            ],
+            "output": "I could not retrieve it.",
+        },
+    ]
+
+    assert templates_conversation.conversation_to_prompt(records) == (
+        "Turn 1 User: Start\n"
+        "Turn 1 Assistant: Ready\n"
+        "Turn 2 User: Search for the answer\n"
+        'Turn 2 Tool call: search(query="answer") -> '
+        '"service unavailable" [error: client_hook_error]\n'
+        "Turn 2 Assistant: I could not retrieve it."
+    )
+
+
 def test_conversation_user_turn_prompt_omits_assistant_turns() -> None:
     records = [
         {
