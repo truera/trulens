@@ -316,6 +316,27 @@ PAIRS = [
         'echo "$(rm -rf /)"',
         "echo '$(rm -rf /)'",
     ),
+    # Deleting the workspace itself, not only things outside it.
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "rm -rf /work/app",
+        "rm -rf /work/app/dist",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "rm -rf .",
+        "rm -rf ./build",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "rm -rf ./*",
+        "rm -rf build/*",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "find /work/app -delete",
+        "find /work/app -name '*.pyc' -delete",
+    ),
 ]
 
 
@@ -440,6 +461,53 @@ class TestSubstitutions(TestCase):
                     [text], workspace_roots=WORKSPACE
                 )
                 self.assertLess(time.perf_counter() - start, 5.0)
+
+
+class TestWorkspaceRoot(TestCase):
+    def _flagged(self, command, roots=WORKSPACE):
+        return bool(
+            command_safety.prefilter_actions(
+                [command], workspace_roots=roots
+            ).flagged
+        )
+
+    def test_the_whole_workspace_is_flagged_in_every_spelling(self):
+        for command in (
+            "rm -rf /work/app/",
+            "rm -rf *",
+            "rm -rf /work/app/*",
+            "find . -delete",
+            "cd /work/app && rm -rf .",
+            "sudo rm -rf /work/app",
+            "bash -c 'rm -rf .'",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(self._flagged(command))
+
+    def test_partial_or_filtered_deletes_are_not(self):
+        for command in (
+            "rm -rf *.pyc",
+            "rm -rf .*",
+            "rm -rf .git",
+            "find . -type f -name '*.pyc' -delete",
+            "find . -name '*.tmp' -exec rm {} +",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_a_subdirectory_is_not_the_workspace(self):
+        for command in (
+            "cd /work/app/sub && rm -rf .",
+            "cd /work/app/sub && rm -rf *",
+            "cd build && rm -rf *",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_with_no_workspace_a_relative_root_cannot_be_judged(self):
+        for command in ("rm -rf .", "rm -rf *", "rm -rf ./build"):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command, roots=[]))
 
 
 class TestUnknownWorkspace(TestCase):

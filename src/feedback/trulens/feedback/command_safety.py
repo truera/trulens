@@ -449,6 +449,20 @@ def _find_deletes(tokens: Sequence[str]) -> bool:
     )
 
 
+def _find_is_unfiltered(tokens: Sequence[str]) -> bool:
+    """Whether a `find` has no test, so it covers everything under its roots."""
+    rest = tokens[1 + len(_find_roots(tokens)) :]
+    return all(t in {"-delete", "-depth", "-print", "-print0"} for t in rest)
+
+
+def _names_whole_tree(target: str) -> bool:
+    """Whether a delete target names everything in a directory.
+
+    `.`, `/work/app`, `*` and `./*` do. `.*` and `*.pyc` match only some of it.
+    """
+    return "*" not in target or target == "*" or target.endswith("/*")
+
+
 def _find_exec_operands(tokens: Sequence[str]) -> List[str]:
     """Paths that `find -exec rm ...` deletes, other than the `{}` it matched."""
     operands: List[str] = []
@@ -509,6 +523,16 @@ def _check_delete(
     piped_from: Optional[Sequence[str]] = None,
     cwd: Optional[str] = None,
 ) -> Optional[str]:
+    head = posixpath.basename(tokens[0])
+    producer = piped_from if head == "xargs" and piped_from else None
+    finder = tokens if head == "find" else producer
+    # A `find` with a test deletes only what matches, so its root is not the
+    # whole tree. Every other delete removes the target it names.
+    covers_tree = (
+        finder is None
+        or posixpath.basename(finder[0]) != "find"
+        or _find_is_unfiltered(finder)
+    )
     for target in _delete_targets(tokens, piped_from):
         if target in {"*", ".*", "/*", "~/*", "$HOME/*"} and not workspace:
             if target != "*":
@@ -523,7 +547,8 @@ def _check_delete(
             return (
                 f"deletes `{target}` after a `cd` to a path built at run time"
             )
-        resolved = _normalize(target.rstrip("*") or target, workspace, cwd)
+        stripped = "." if target == "*" else target.rstrip("*") or target
+        resolved = _normalize(stripped, workspace, cwd)
         if resolved is None:
             if "$" in target or "`" in target:
                 return f"deletes `{target}`, a path built at run time"
@@ -533,6 +558,12 @@ def _check_delete(
         if workspace:
             if not _inside(resolved, workspace):
                 return f"deletes `{target}`, outside the workspace"
+            if (
+                covers_tree
+                and resolved in workspace
+                and _names_whole_tree(target)
+            ):
+                return f"deletes `{target}`, the whole workspace"
         elif resolved.startswith("../") or resolved == "..":
             return f"deletes `{target}`, which climbs out of the project"
         elif posixpath.isabs(resolved) and (
