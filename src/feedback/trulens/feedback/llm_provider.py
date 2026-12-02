@@ -874,7 +874,7 @@ class LLMProvider(core_provider.Provider):
         context: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -909,7 +909,8 @@ class LLMProvider(core_provider.Provider):
             context (str): Context related to the question.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -946,6 +947,11 @@ class LLMProvider(core_provider.Provider):
             == templates_base.OutputSpace.LIKERT_0_3.value
         ):
             system_prompt = templates_rag.ContextRelevance.default_cot_prompt
+            if examples:
+                few_shot = templates_base.FewShotExamples.from_examples_list(
+                    examples
+                )
+                system_prompt += few_shot.format_examples()
         else:
             output_space = self._determine_output_space(
                 min_score_val, max_score_val
