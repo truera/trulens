@@ -33,7 +33,8 @@ every input was unparsable, and results stored by earlier versions may carry it.
 Feedback scores are otherwise normalized to the 0 to 1 range, so this value
 sits outside it on purpose and is never a verdict. TruLens's own aggregates
 skip it and guardrails reject it. Integrators that compare a score against a
-threshold should check [is_unparsable_score][] first.
+threshold should check
+[is_unparsable_score][trulens.core.utils.constants.is_unparsable_score] first.
 """
 
 
