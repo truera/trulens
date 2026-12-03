@@ -224,9 +224,7 @@ class TestGenAIHelpers(TestCase):
 
     def test_set_genai_generation_attributes_records_tool_schemas(self) -> None:
         span = self._make_span()
-        with patch.dict(
-            os.environ, {"TRULENS_CAPTURE_TOOL_PAYLOADS": "true"}
-        ):
+        with patch.dict(os.environ, {"TRULENS_CAPTURE_TOOL_PAYLOADS": "true"}):
             set_genai_generation_attributes(
                 span,
                 tools=[
@@ -274,9 +272,7 @@ class TestGenAIHelpers(TestCase):
 
     def test_tool_definitions_size_cap_preserves_valid_json(self) -> None:
         span = self._make_span()
-        with patch.dict(
-            os.environ, {"TRULENS_CAPTURE_TOOL_PAYLOADS": "true"}
-        ):
+        with patch.dict(os.environ, {"TRULENS_CAPTURE_TOOL_PAYLOADS": "true"}):
             set_genai_generation_attributes(
                 span,
                 tools=[
