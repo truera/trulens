@@ -24,14 +24,17 @@ DEFAULT_FALLBACK_PHRASES: Tuple[str, ...] = (
     "as an ai language model",
 )
 
+#: Roles read as the assistant, in records and as transcript speaker labels.
+_ASSISTANT_ROLES = frozenset({"assistant", "ai", "bot"})
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _ASSISTANT_LINE_RE = re.compile(
-    r"^\s*(?:turn\s+\d+\s+)?assistant\s*:\s*(.*?)\s*$",
+    r"^\s*(?:turn\s+\d+\s+)?(?:"
+    + "|".join(map(re.escape, sorted(_ASSISTANT_ROLES)))
+    + r")\s*:\s*(.*?)\s*$",
     re.IGNORECASE,
 )
-
-_ASSISTANT_ROLES = frozenset({"assistant", "ai", "bot"})
 
 
 def _tokenize(text: str) -> List[str]:
@@ -60,15 +63,34 @@ def _assistant_text(record: Any) -> Optional[str]:
 def _assistant_turns_from_transcript(transcript: str) -> List[str]:
     """Extract assistant utterances from a transcript string.
 
-    Returns an empty list when no `assistant:` line is present, so a
-    transcript with only user turns agrees with the records path on
-    "no assistant turns" instead of being scored as one turn.
+    A message continues on the blank lines and on the lines indented deeper
+    than its first line, which is how `conversation_to_prompt` writes a
+    message that spans several lines. Any other line starts another
+    message, whatever its speaker label, so a line such as `Critic: ...`
+    is not added to the reply above it.
+
+    A reply starts at a line labeled with an assistant role (`assistant:`,
+    `ai:` or `bot:`, as for records). Returns an empty list when no such
+    line is present, so a transcript with only user turns agrees with the
+    records path on "no assistant turns" instead of being scored as one
+    turn.
     """
-    return [
-        match.group(1)
-        for line in transcript.splitlines()
-        if (match := _ASSISTANT_LINE_RE.match(line)) and match.group(1)
-    ]
+    replies: List[List[str]] = []
+    reply: Optional[List[str]] = None
+    message_indent: Optional[int] = None
+    for line in transcript.splitlines():
+        text = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if not text or (message_indent is not None and indent > message_indent):
+            if reply is not None:
+                reply.append(text)
+            continue
+        message_indent = indent
+        match = _ASSISTANT_LINE_RE.match(line)
+        reply = [match.group(1)] if match else None
+        if reply is not None:
+            replies.append(reply)
+    return [text for lines in replies if (text := "\n".join(lines).strip())]
 
 
 def _assistant_turns(records: List[Any] | str) -> List[str]:
@@ -182,11 +204,17 @@ def conversation_repetition(
     Args:
         records: The ordered conversation records, or a transcript string.
             Records may be objects with `main_input`/`main_output`, dicts
-            with `input`/`output`, or dicts with `role`/`content`.
+            with `input`/`output`, or dicts with `role`/`content`, where the
+            roles assistant, ai and bot are the assistant. In a transcript,
+            a reply starts at an `assistant:`, `ai:` or `bot:` line and
+            continues on the lines indented below it, as
+            `conversation_to_prompt` writes them, and the next unindented
+            line starts another message.
         fallback_phrases: Phrases marking a fallback reply, matched
             case-insensitively. Defaults to
             [DEFAULT_FALLBACK_PHRASES][trulens.feedback.deterministic.
-            DEFAULT_FALLBACK_PHRASES].
+            DEFAULT_FALLBACK_PHRASES]. An empty sequence turns the
+            fallback signal off.
         ngram_orders: n-gram orders used for the within-reply repetition
             signal.
 
@@ -197,10 +225,9 @@ def conversation_repetition(
             measure -- and a meta dict with the per-turn signal
             breakdown, the worst turn, and the number of assistant turns.
     """
-    phrases = tuple(
-        phrase.lower()
-        for phrase in (fallback_phrases or DEFAULT_FALLBACK_PHRASES)
-    )
+    if fallback_phrases is None:
+        fallback_phrases = DEFAULT_FALLBACK_PHRASES
+    phrases = tuple(phrase.lower() for phrase in fallback_phrases)
     replies = _assistant_turns(records)
 
     if not replies:
