@@ -175,6 +175,10 @@ def _fill_score_placeholders(
     brace, including user text such as `{user_name}` or `{{min_score}}`, is
     kept as written.
 
+    Only simple format specs are supported, unlike `str.format`: a conversion
+    field such as `{max_score!r}` is kept as written, and in a nested spec such
+    as `{min_score:{max_score}}` only the inner placeholder is filled.
+
     Args:
         criteria: Criteria text, possibly holding user-written text.
         min_score: Value for `{min_score}`.
