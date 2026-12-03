@@ -422,6 +422,24 @@ class TestLiteralBracesInCriteria(TestCase):
             self.provider.last_system_prompt,
         )
 
+    def test_score_placeholder_next_to_a_brace_is_filled(self):
+        """A placeholder right before a closing brace is still filled."""
+        text = 'Reply as {"min": {min_score}, "max": {max_score}}'
+        for name, method in self._methods():
+            for arg in ("criteria", "additional_instructions"):
+                with self.subTest(metric=name, arg=arg):
+                    self.provider.last_system_prompt = None
+                    method(
+                        text="some text",
+                        min_score_val=0,
+                        max_score_val=10,
+                        **{arg: text},
+                    )
+                    self.assertIn(
+                        'Reply as {"min": 0, "max": 10}',
+                        self.provider.last_system_prompt,
+                    )
+
     def test_score_placeholders_keep_format_spec(self):
         """A format spec on a score placeholder is still applied."""
         self.provider.coherence_with_cot_reasons(

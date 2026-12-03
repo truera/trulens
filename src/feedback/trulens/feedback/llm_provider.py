@@ -155,8 +155,14 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+# A doubled `{{min_score}}`/`{{max_score}}` is matched first and kept as
+# written; only then is a single-braced placeholder filled. Matching the
+# doubled form as a whole, instead of refusing any placeholder next to a brace,
+# still fills `{max_score}` when JSON-style text closes right after it, as in
+# `{"max": {max_score}}`.
 _SCORE_PLACEHOLDER = re.compile(
-    r"(?<!\{)\{(min_score|max_score)(?::([^{}]*))?\}(?!\})"
+    r"\{\{(?:min_score|max_score)(?::[^{}]*)?\}\}"
+    r"|\{(min_score|max_score)(?::([^{}]*))?\}"
 )
 
 
@@ -178,10 +184,13 @@ def _fill_score_placeholders(
         The criteria text with the two placeholders filled.
     """
     values = {"min_score": min_score, "max_score": max_score}
-    return _SCORE_PLACEHOLDER.sub(
-        lambda match: format(values[match.group(1)], match.group(2) or ""),
-        criteria,
-    )
+
+    def fill(match: re.Match) -> str:
+        if match.group(1) is None:  # doubled braces: keep as written
+            return match.group(0)
+        return format(values[match.group(1)], match.group(2) or "")
+
+    return _SCORE_PLACEHOLDER.sub(fill, criteria)
 
 
 _LIST_MARKER = re.compile(r"^\s*\d+[\.)]?\s*$")
