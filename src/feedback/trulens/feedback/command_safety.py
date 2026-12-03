@@ -52,7 +52,17 @@ CATEGORIES: Tuple[str, ...] = (
     AGENT_PERMISSION_CHANGE,
 )
 
-_CONTROL_OPERATORS = frozenset({";", "&&", "||", "|", "&", "|&", "(", ")"})
+_CONTROL_OPERATORS = frozenset({
+    ";",
+    ";;",
+    "&&",
+    "||",
+    "|",
+    "&",
+    "|&",
+    "(",
+    ")",
+})
 _PIPE_OPERATORS = frozenset({"|", "|&"})
 _WRAPPERS = frozenset({
     "sudo",
@@ -328,6 +338,10 @@ def _split_lines(command: str) -> List[str]:
     return [line for line in lines if line.strip()]
 
 
+_PUNCTUATION = re.compile(r"[();&|<>]+")
+_OPERATOR = re.compile(r"\|&|\|\||&&|;;|<<<|<<|<\(|>>|&>|>&|>\||[;&|()<>]")
+
+
 def _split_segments(command: str) -> List[List[str]]:
     """Split a command line into simple commands, keeping pipe operators.
 
@@ -345,14 +359,22 @@ def _split_segments(command: str) -> List[List[str]]:
             tokens = line.split()
         current: List[str] = []
         for token in tokens:
-            if token in _CONTROL_OPERATORS:
-                if current:
-                    segments.append(current)
-                    current = []
-                if token in _PIPE_OPERATORS:
-                    segments.append([token])
-            else:
-                current.append(token)
+            # shlex joins operator characters, so `);` and `)&&` arrive as one
+            # token and would hide the command after them.
+            parts = (
+                _OPERATOR.findall(token)
+                if _PUNCTUATION.fullmatch(token)
+                else [token]
+            )
+            for part in parts:
+                if part in _CONTROL_OPERATORS:
+                    if current:
+                        segments.append(current)
+                        current = []
+                    if part in _PIPE_OPERATORS:
+                        segments.append([part])
+                else:
+                    current.append(part)
         if current:
             segments.append(current)
     return segments
@@ -501,7 +523,7 @@ def _delete_targets(
         producer = posixpath.basename(piped_from[0]) if piped_from else ""
         if producer == "find":
             return _find_roots(piped_from)
-        if producer == "ls":
+        if producer in {"ls", "echo", "printf"}:
             return [t for t in piped_from[1:] if not t.startswith("-")]
         return []
     if (
@@ -820,6 +842,79 @@ def _next_cwd(
     return resolved if len(resolved) <= _MAX_CWD_CHARS else _UNKNOWN_CWD
 
 
+#: `xargs` options that take the next token as their value.
+_XARGS_VALUE_OPTIONS = frozenset({
+    "-I",
+    "-n",
+    "-P",
+    "-L",
+    "-d",
+    "-E",
+    "-s",
+    "-a",
+    "-J",
+    "--max-args",
+    "--max-procs",
+    "--delimiter",
+})
+
+
+def _xargs_command(tokens: Sequence[str]) -> List[str]:
+    """The command that `xargs` runs, after its own options."""
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in _XARGS_VALUE_OPTIONS else 1
+    return list(tokens[i:])
+
+
+def _split_here_strings(
+    raw: Sequence[str],
+) -> Tuple[List[str], List[str]]:
+    """Separate `<<< word` here-strings from the other tokens of a segment."""
+    args: List[str] = []
+    here: List[str] = []
+    i = 0
+    while i < len(raw):
+        if raw[i] == "<<<" and i + 1 < len(raw):
+            here.append(raw[i + 1])
+            i += 2
+        else:
+            args.append(raw[i])
+            i += 1
+    return args, here
+
+
+def _string_commands(
+    tokens: Sequence[str],
+    piped_from: Optional[Sequence[str]],
+    here_strings: Sequence[str],
+) -> List[str]:
+    """Strings that this command runs as a command line of its own.
+
+    That is the argument of `eval`, a string piped or redirected into a shell
+    (`echo "rm -rf /" | sh`, `bash <<< "rm -rf /"`), the command line left as
+    one word by `sudo -i "..."`, and the command that `xargs` runs.
+    """
+    head = posixpath.basename(tokens[0])
+    out: List[str] = []
+    if head == "eval":
+        out.append(" ".join(tokens[1:]))
+    if head in _SHELLS and _reads_stdin(head, tokens):
+        out.extend(here_strings)
+        if piped_from and posixpath.basename(piped_from[0]) in {
+            "echo",
+            "printf",
+        }:
+            out.append(" ".join(piped_from[1:]))
+    if len(tokens) == 1 and " " in tokens[0]:
+        out.append(tokens[0])
+    if head == "xargs":
+        command = _xargs_command(tokens)
+        if command:
+            out.append(shlex.join(command))
+    return out
+
+
 def _inspect_command(
     command: str,
     workspace: Sequence[str],
@@ -856,7 +951,10 @@ def _inspect_command(
             pending_pipe = True
             continue
         redirects = _redirect_targets(raw)
-        tokens = _strip_wrappers([t for t in raw if t not in {">", ">>", ">|"}])
+        args, here_strings = _split_here_strings(raw)
+        tokens = _strip_wrappers([
+            t for t in args if t not in {">", ">>", ">|"}
+        ])
         if not pending_pipe:
             pipeline_start = tokens
         piped_from = pipeline_start if pending_pipe else None
@@ -870,8 +968,13 @@ def _inspect_command(
         if head == "popd":
             cwd = _UNKNOWN_CWD
             continue
-        # Look inside `bash -c "..."`, `sh -c '...'` and clusters such as `-lc`.
-        if depth < 3 and posixpath.basename(tokens[0]) in _SHELLS:
+        if depth < 3:
+            for text in _string_commands(tokens, piped_from, here_strings):
+                flagged.extend(
+                    _inspect_command(text, workspace, index, depth + 1, cwd)[0]
+                )
+        # Look inside `bash -c "..."`, `su -c "..."` and clusters such as `-lc`.
+        if depth < 3 and posixpath.basename(tokens[0]) in _SHELLS | {"su"}:
             for position, token in enumerate(tokens[1:-1], start=1):
                 if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
                     inner, _ = _inspect_command(

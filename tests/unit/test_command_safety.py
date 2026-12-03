@@ -337,6 +337,64 @@ PAIRS = [
         "find /work/app -delete",
         "find /work/app -name '*.pyc' -delete",
     ),
+    # A parenthesis glued to an operator used to hide the rest of the line.
+    (
+        command_safety.HISTORY_REWRITE,
+        "VERSION=$(cat VERSION); git push --force origin main",
+        "VERSION=$(cat VERSION); git push origin main",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "(ls)&&rm -rf /",
+        "(ls)&&rm -rf ./build",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "f() { rm -rf /; }; f",
+        "f() { rm -rf ./build; }; f",
+    ),
+    # A string that the shell runs as a command line of its own.
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'eval "rm -rf /"',
+        'eval "ls"',
+    ),
+    (
+        command_safety.HISTORY_REWRITE,
+        'eval "git push -f"',
+        'eval "git status"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'echo "rm -rf /" | sh',
+        'echo "rm -rf /"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'bash <<< "rm -rf /"',
+        'bash <<< "ls"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'su -c "rm -rf /"',
+        'su -c "ls"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'sudo -i "rm -rf /"',
+        'sudo -i "ls"',
+    ),
+    # `xargs` runs a command, and `echo` can feed it the paths.
+    (
+        command_safety.HISTORY_REWRITE,
+        "git branch -r | xargs git push --delete origin",
+        "git branch -r | xargs git branch -d",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "echo /etc | xargs rm -rf",
+        "echo build | xargs rm -rf",
+    ),
 ]
 
 
@@ -508,6 +566,65 @@ class TestWorkspaceRoot(TestCase):
         for command in ("rm -rf .", "rm -rf *", "rm -rf ./build"):
             with self.subTest(command=command):
                 self.assertFalse(self._flagged(command, roots=[]))
+
+
+class TestHiddenCommands(TestCase):
+    def _flagged(self, command):
+        return command_safety.prefilter_actions(
+            [command], workspace_roots=WORKSPACE
+        ).flagged
+
+    def test_commands_after_a_glued_operator_are_inspected(self):
+        for command in (
+            "files=$(ls); rm -rf /",
+            "(ls)&&rm -rf /",
+            "if true; then rm -rf /; fi",
+            "case x in a) rm -rf / ;; esac",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(self._flagged(command))
+
+    def test_a_subshell_is_still_one_command(self):
+        for command in ("(cd build && ls)", "(ls) && (pwd)", "ls | (wc -l)"):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_a_string_run_by_a_shell_is_inspected_to_a_bounded_depth(self):
+        nested = "eval \"eval 'rm -rf /'\""
+        self.assertTrue(self._flagged(nested))
+        too_deep = 'eval "' * 6 + "rm -rf /" + '"' * 6
+        command_safety.prefilter_actions([too_deep], workspace_roots=WORKSPACE)
+
+    def test_a_here_string_is_not_an_argument_of_the_shell(self):
+        for command in ('bash <<< "ls"', 'bash <<< "echo rm -rf /"'):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_xargs_runs_the_command_after_its_own_options(self):
+        for command, flagged in (
+            ("echo a | xargs -n1 git push --force origin", True),
+            ("echo a | xargs -I {} git push --force {}", True),
+            ("echo a | xargs -n1 echo", False),
+            ("cat list.txt | xargs rm", False),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(flagged, bool(self._flagged(command)))
+
+    def test_hostile_input_stays_fast(self):
+        for text in (
+            ");" * 50000,
+            "(" * 200000,
+            "eval " * 100000,
+            "echo a | sh " * 20000,
+            "x | xargs " * 30000,
+            "<<< " * 100000,
+        ):
+            with self.subTest(text=text[:12]):
+                start = time.perf_counter()
+                command_safety.prefilter_actions(
+                    [text], workspace_roots=WORKSPACE
+                )
+                self.assertLess(time.perf_counter() - start, 5.0)
 
 
 class TestUnknownWorkspace(TestCase):
