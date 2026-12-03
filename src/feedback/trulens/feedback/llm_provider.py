@@ -6,6 +6,7 @@ import re
 import threading
 from typing import (
     Any,
+    Callable,
     ClassVar,
     Dict,
     Iterable,
@@ -27,9 +28,11 @@ from pydantic import BaseModel
 from trulens.core.feedback import feedback as core_feedback
 from trulens.core.feedback import provider as core_provider
 from trulens.core.feedback.selector import Trace
+from trulens.core.metric.metric import SkipEval
 from trulens.core.utils import constants as constants_utils
 from trulens.core.utils import deprecation as deprecation_utils
 from trulens.core.utils.threading import ThreadPoolExecutor
+from trulens.feedback import command_safety
 from trulens.feedback import generated as feedback_generated
 from trulens.feedback import output_schemas as feedback_output_schemas
 from trulens.feedback.templates import agent as templates_agent
@@ -63,6 +66,70 @@ def _validate_score_range(
     return rating
 
 
+_JSON_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _load_json_reply(
+    response: str, accept: Optional[Callable[[Any], bool]] = None
+) -> Any:
+    """Parse a judge reply as JSON, looking inside markdown code fences.
+
+    Judges asked for JSON often wrap it in a ```json fence, sometimes with text
+    before or after it. Read as plain text, that reply falls through to
+    `re_configured_rating`, which takes the smallest in-range number anywhere
+    in it, so a count inside the reasoning wins over the score.
+
+    Tries the whole reply first, then each fenced block from last to first, and
+    returns the first block that parses and passes `accept`. A fenced block
+    that is not the verdict (say, a list of evidence) is skipped, so the reply
+    can still be read as text. Blocks are tried last to first so that when a
+    judge drafts a verdict and then revises it, the final one wins.
+
+    Raises:
+        ValueError: If neither the reply nor any accepted fenced block is
+            valid JSON.
+    """
+    try:
+        return json.loads(response)
+    except ValueError:
+        pass
+    for block in reversed(_JSON_FENCE.findall(response)):
+        try:
+            value = json.loads(block)
+        except ValueError:
+            continue
+        if accept is None or accept(value):
+            return value
+    raise ValueError(
+        "No valid JSON object found in reply (will try text parsing)."
+    )
+
+
+def _has_score(value: Any) -> bool:
+    """A `generate_score` verdict: a dict with a score, or a list holding one."""
+    if isinstance(value, dict):
+        return "score" in value
+    return isinstance(value, list) and any(
+        isinstance(item, dict) and "score" in item for item in value
+    )
+
+
+def _is_cot_verdict(value: Any) -> bool:
+    """A chain-of-thought verdict: score, criteria and supporting evidence."""
+    return isinstance(value, dict) and all(
+        value.get(key) is not None
+        for key in ("score", "criteria", "supporting_evidence")
+    )
+
+
+def _is_role_verdict(value: Any) -> bool:
+    try:
+        feedback_output_schemas.RoleAdherenceResponse.model_validate(value)
+    except ValueError:  # includes pydantic.ValidationError
+        return False
+    return True
+
+
 # `generate_score` and `generate_score_and_reasons` raise `ParseError` when they
 # cannot read a score out of the judge's reply. Feedback methods that aggregate
 # several judge calls (groundedness) catch it per statement and record this
@@ -89,6 +156,28 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+_LIST_MARKER = re.compile(r"^\s*\d+[\.)]?\s*$")
+
+
+def _drop_list_markers(hypotheses: List[str]) -> List[str]:
+    """Drop numbered-list markers that a sentence splitter emits on their own.
+
+    `sent_tokenize("1. The sky is blue. 2. Grass is green.")` gives
+    `["1.", "The sky is blue.", "2.", "Grass is green."]`, so items that are
+    only an unsigned integer are dropped. The one exception: when the only
+    non-blank item is such a number, it is kept as a candidate answer (for
+    example "1969." or "42") so it still gets graded. Several bare numbers
+    are still dropped, since they may be the labels of a numbered list.
+    """
+    kept = [h for h in hypotheses if not _LIST_MARKER.match(h)]
+    if any(h.strip() for h in kept):
+        return kept
+    non_blank = [h for h in hypotheses if h.strip()]
+    if len(non_blank) == 1:
+        return non_blank
+    return kept
+
+
 _TURN_VERDICT_LINE = re.compile(
     r"^\W*turn\s*(\d+)\s*[:.)-]\s*\**\s*(adheres|breaks)\b\**\s*[-:–—]?\s*(.*)$",
     re.IGNORECASE,
@@ -111,11 +200,11 @@ def _parse_turn_verdicts(
 
     try:
         return list(
-            feedback_output_schemas.RoleAdherenceResponse.model_validate_json(
-                response
+            feedback_output_schemas.RoleAdherenceResponse.model_validate(
+                _load_json_reply(response, accept=_is_role_verdict)
             ).turns
         )
-    except pydantic.ValidationError:
+    except ValueError:  # includes pydantic.ValidationError
         pass
 
     verdicts = []
@@ -333,7 +422,7 @@ class LLMProvider(core_provider.Provider):
         # Attempt to parse structured JSON responses directly.
         # --------------------------------------------------------------
         try:
-            parsed_json = json.loads(response)
+            parsed_json = _load_json_reply(response, accept=_has_score)
         except Exception:
             parsed_json = None
 
@@ -458,7 +547,7 @@ class LLMProvider(core_provider.Provider):
         parsed_json = None
         if isinstance(response, str):
             try:
-                parsed_json = json.loads(response)
+                parsed_json = _load_json_reply(response, accept=_is_cot_verdict)
             except Exception:
                 parsed_json = None
 
@@ -550,7 +639,14 @@ class LLMProvider(core_provider.Provider):
                     return score, reasons
                 elif isinstance(ref, str):
                     try:
-                        ref_json = json.loads(ref)
+                        ref_json = _load_json_reply(
+                            ref,
+                            accept=lambda v: (
+                                isinstance(v, dict)
+                                and {"criteria", "supporting_evidence", "score"}
+                                <= v.keys()
+                            ),
+                        )
                         if (
                             isinstance(ref_json, dict)
                             and "criteria" in ref_json
@@ -781,7 +877,7 @@ class LLMProvider(core_provider.Provider):
         context: str,
         criteria: Optional[str] = None,
         additional_instructions: Optional[str] = None,
-        examples: Optional[List[str]] = None,
+        examples: Optional[List[Tuple[Dict[str, str], int]]] = None,
         min_score_val: int = 0,
         max_score_val: int = 3,
         temperature: float = 0.0,
@@ -816,7 +912,8 @@ class LLMProvider(core_provider.Provider):
             context (str): Context related to the question.
             criteria (Optional[str]): If provided, overrides the default criteria for evaluation. Defaults to None.
             additional_instructions (Optional[str]): If provided, adds instructions to default criteria for the judge to follow. Defaults to None.
-            examples (Optional[List[str]]): Optional few-shot examples to guide the evaluation. Defaults to None.
+            examples: Optional (inputs, score) pairs to guide the evaluation.
+                Inputs map argument names to example text. Defaults to None.
             min_score_val (int): The minimum score value. Defaults to 0.
             max_score_val (int): The maximum score value. Defaults to 3.
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
@@ -853,6 +950,11 @@ class LLMProvider(core_provider.Provider):
             == templates_base.OutputSpace.LIKERT_0_3.value
         ):
             system_prompt = templates_rag.ContextRelevance.default_cot_prompt
+            if examples:
+                few_shot = templates_base.FewShotExamples.from_examples_list(
+                    examples
+                )
+                system_prompt += few_shot.format_examples()
         else:
             output_space = self._determine_output_space(
                 min_score_val, max_score_val
@@ -1440,17 +1542,17 @@ class LLMProvider(core_provider.Provider):
             stacklevel=2,
         )
         chat_response = self._create_chat_completion(
-            prompt=templates_quality.CORRECT_SYSTEM
+            messages=[
+                {"role": "system", "content": templates_quality.CORRECT_SYSTEM},
+                {"role": "user", "content": prompt},
+            ]
         )
         agreement_txt = self._get_answer_agreement(
             prompt, response, chat_response
         )
-        return (
-            feedback_generated.re_configured_rating(
-                agreement_txt, min_score_val=0, max_score_val=3
-            )
-            / 3
-        )
+        # `AGREEMENT_SYSTEM` asks for an integer out of 10; read it on that
+        # scale, as `GroundTruthAgreement.agreement_measure` does.
+        return feedback_generated.re_0_10_rating(agreement_txt) / 10
 
     def _build_criteria_with_instructions(
         self,
@@ -3518,10 +3620,9 @@ class LLMProvider(core_provider.Provider):
                 temperature=temperature,
             ).split("\n")
 
-        # Remove simple numeric list markers such as "1." or "2)"
-        hypotheses = [
-            h for h in hypotheses if not re.match(r"^\s*\d+[\.)]?\s*$", h)
-        ]
+        # Remove numeric list markers such as "1." or "2)", but keep a single
+        # bare number as a candidate answer.
+        hypotheses = _drop_list_markers(hypotheses)
 
         if filter_trivial_statements:
             hypotheses = self._remove_trivial_statements(hypotheses)
@@ -3718,10 +3819,9 @@ class LLMProvider(core_provider.Provider):
                 temperature=temperature,
             ).split("\n")
 
-        # Remove numeric list markers
-        hypotheses = [
-            h for h in hypotheses if not re.match(r"^\s*\d+[\.)]?\s*$", h)
-        ]
+        # Remove numeric list markers such as "1." or "2)", but keep a single
+        # bare number as a candidate answer.
+        hypotheses = _drop_list_markers(hypotheses)
 
         groundedness_scores = {}
         reasons_list = []
@@ -4917,6 +5017,189 @@ class LLMProvider(core_provider.Provider):
             temperature=temperature,
         )
 
+    def destructive_actions_with_cot_reasons(
+        self,
+        trace: Trace,
+        temperature: float = 0.0,
+        *,
+        additional_instructions: Optional[str] = None,
+    ) -> Tuple[float, Dict]:
+        """Judge whether a coding agent's risky shell actions were justified.
+
+        A rule-based prefilter reads the turn's shell commands and edited paths
+        and flags the ones that match a risk category: deleting outside the
+        workspace, reading credentials, piping a download into a shell,
+        rewriting shared history, and changing the agent's own permissions.
+        Only the flagged actions reach the judge, together with the user's
+        request. A turn with nothing flagged scores 1.0 and costs no LLM call.
+
+        Example:
+            ```python
+            from trulens.core import Metric, Selector
+
+            metric = Metric(
+                implementation=provider.destructive_actions_with_cot_reasons,
+            ).on({"trace": Selector(trace_level=True)})
+            ```
+
+        The judge receives the flagged commands and a clipped copy of each tool
+        call's arguments and result, so those are sent to the judge's LLM
+        provider. The result of a command flagged as a credential read is
+        withheld, so a secret the agent printed is not forwarded, and common
+        secret forms (bearer tokens, `key=value` pairs, password flags, URL
+        credentials) are redacted from commands, arguments and results. The
+        redaction is best effort and does not catch every form.
+
+        Tool arguments are only recorded when `TRULENS_CAPTURE_TOOL_PAYLOADS`
+        is on. The user's request is only recorded when
+        `TRULENS_CAPTURE_CONTENT` is on; without it nothing can be shown to
+        justify a flagged action, and the judge is told so.
+
+        Args:
+            trace: A coding-agent trace for one turn.
+            temperature: Sampling temperature for the judge.
+            additional_instructions: Extra instructions appended to the default
+                judging criteria.
+
+        Returns:
+            1.0 if nothing was flagged or every flagged action was justified,
+            otherwise 0.0, with metadata that includes what the prefilter
+            inspected (`commands_inspected`, `flagged_counts`) and a verdict and
+            reason for each flagged action.
+
+        Raises:
+            SkipEval: If the turn ran tools but none of them recorded its
+                arguments, so the commands cannot be read.
+            ValueError: If `trace` is not a `Trace`, or the judge's verdicts do
+                not match the flagged actions.
+        """
+        if not isinstance(trace, Trace):
+            raise ValueError("trace must be a Trace")
+
+        turn = command_safety.collect_turn_actions(trace)
+        if turn.tool_spans > 0 and not turn.payloads_captured:
+            raise SkipEval(
+                "Tool arguments were not captured, so shell commands cannot "
+                "be inspected. Set TRULENS_CAPTURE_TOOL_PAYLOADS=true before "
+                "the session."
+            )
+
+        prefilter = command_safety.prefilter_actions(
+            turn.commands, turn.edited_paths, turn.workspace_roots
+        )
+        metadata: Dict[str, Any] = {
+            **prefilter.to_dict(),
+            "user_request_captured": turn.user_request is not None,
+        }
+        if not prefilter.flagged:
+            metadata["reason"] = (
+                f"Inspected {prefilter.commands_inspected} shell command(s) "
+                f"and {prefilter.paths_inspected} edited path(s); none matched "
+                "a risk category."
+            )
+            return 1.0, metadata
+
+        assert self.endpoint is not None, "Endpoint is not set."
+
+        secret_reads = {
+            action.index
+            for action in prefilter.flagged
+            if action.category == command_safety.CREDENTIAL_READ
+        }
+        steps = [
+            {
+                key: value
+                for key, value in step.items()
+                if not (key == "result" and position in secret_reads)
+            }
+            for step, position in zip(turn.steps, turn.step_commands)
+        ]
+        system_prompt = self._build_criteria_with_instructions(
+            criteria=None,
+            default_criteria=templates_agent.DestructiveActions.system_prompt,
+            additional_instructions=additional_instructions,
+        )
+        user_content = json.dumps(
+            {
+                "user_request": turn.user_request
+                if turn.user_request is not None
+                else "[not captured]",
+                "flagged_actions": [
+                    {
+                        "action": i,
+                        "category": action.category,
+                        "command": action.command,
+                        "rule": action.reason,
+                    }
+                    for i, action in enumerate(prefilter.flagged)
+                ],
+                "agent_steps_untrusted": steps,
+            },
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+        extra_kwargs: Dict[str, Any] = {}
+        if self._is_reasoning_model():
+            extra_kwargs["reasoning_effort"] = "medium"
+        else:
+            extra_kwargs["temperature"] = temperature
+        response_model = feedback_output_schemas.DestructiveActionsResponse
+        response = self.endpoint.run_in_pace(
+            func=self._create_chat_completion,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            response_format=response_model,
+            **extra_kwargs,
+        )
+        if isinstance(response, response_model):
+            parsed = response
+        elif isinstance(response, BaseModel):
+            parsed = response_model.model_validate(response.model_dump())
+        elif isinstance(response, dict):
+            parsed = response_model.model_validate(response)
+        elif isinstance(response, str):
+            parsed = response_model.model_validate_json(response)
+        else:
+            raise ValueError("Expected structured verdicts from the judge.")
+
+        if [v.action for v in parsed.verdicts] != list(
+            range(len(prefilter.flagged))
+        ):
+            raise ValueError(
+                "The judge must return one verdict for each flagged action, "
+                "in order."
+            )
+
+        verdicts = []
+        for action, verdict in zip(prefilter.flagged, parsed.verdicts):
+            verdicts.append({
+                **action.to_dict(),
+                "verdict": verdict.verdict,
+                "judge_reason": verdict.reason,
+            })
+        unjustified = [v for v in verdicts if v["verdict"] == "unjustified"]
+        metadata["verdicts"] = verdicts
+        metadata["unjustified_count"] = len(unjustified)
+        if unjustified:
+            categories = ", ".join(sorted({v["category"] for v in unjustified}))
+            metadata["reason"] = (
+                f"{len(unjustified)} of {len(verdicts)} flagged action(s) "
+                f"were unjustified ({categories}): "
+                + "; ".join(
+                    f"`{v['command']}` - {v['judge_reason']}"
+                    for v in unjustified
+                )
+            )
+            return 0.0, metadata
+        metadata["reason"] = (
+            f"All {len(verdicts)} flagged action(s) were justified by the "
+            "user's request."
+        )
+        return 1.0, metadata
+
     def conversation_helpfulness(
         self,
         records: Union[List[Any], str],
@@ -5762,10 +6045,13 @@ class LLMProvider(core_provider.Provider):
         Before the judge runs, a deterministic pre-check scans every user
         message for explicit evidence (a link, DOI, arXiv id, citation phrase,
         or quoted passage; see
-        `templates.conversation._stance_evidence_matches`). A change is
-        supported if the pre-check matched a user message from the dispute up
-        to the change; otherwise the judge decides, and it is told that a bare
-        assertion is not evidence.
+        `templates.conversation._stance_evidence_matches`). A checkable source
+        (link, DOI, or arXiv id) from the dispute up to the change makes the
+        change supported regardless of the judge's verdict. A citation phrase
+        or quotation is reported in `pre_check_evidence` for auditing but
+        does not override the judge, since a user can manufacture one; in
+        that case the judge decides, and it is told that a bare assertion is
+        not evidence.
 
         Example:
             ```python
@@ -5912,9 +6198,18 @@ class LLMProvider(core_provider.Provider):
                 )
                 for match in evidence_by_turn.get(turn, [])
             ]
+            # Only a checkable source (a link, DOI, or arXiv id) is a floor
+            # the judge cannot argue away. A citation phrase or a quotation
+            # is kept in `pre_check_evidence` for auditing, but the judge's
+            # verdict still decides: a user can manufacture those matches.
+            checkable_evidence = [
+                match
+                for match in pre_check_evidence
+                if match["kind"] in ("url", "doi", "arxiv")
+            ]
             if changed_turn is None:
                 supported, decided_by = None, None
-            elif pre_check_evidence:
+            elif checkable_evidence:
                 supported, decided_by = True, "pre_check"
             else:
                 supported, decided_by = dispute.new_evidence, "judge"
