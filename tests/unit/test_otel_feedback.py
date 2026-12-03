@@ -2,10 +2,26 @@
 Tests for OTEL Feedback methods.
 """
 
+import os
+from unittest import mock
+
 from trulens.core.feedback import Feedback
 from trulens.core.feedback.selector import Selector
+from trulens.feedback import llm_provider
+from trulens.feedback.groundtruth import GroundTruthAgreement
+from trulens.otel.semconv.trace import SpanAttributes
 
 from tests.util.otel_test_case import OtelTestCase
+
+
+class _SignatureOnlyProvider(llm_provider.LLMProvider):
+    """Never calls a model. The tests only read the metric signatures."""
+
+    def __init__(self):
+        super().__init__(endpoint=None, model_engine="mock-model")
+
+    def _create_chat_completion(self, prompt=None, messages=None, **kwargs):
+        raise NotImplementedError
 
 
 class TestOtelFeedback(OtelTestCase):
@@ -271,3 +287,154 @@ class TestOtelFeedback(OtelTestCase):
         ) as logs:
             Feedback(self._UninitializedProvider.method).on_default()
         self.assertIn("has `self` as argument", "\n".join(logs.output))
+
+    def _assert_selects_retrieved_contexts(
+        self, selector: Selector, collect_list: bool
+    ) -> None:
+        self.assertEqual(selector.span_type, SpanAttributes.SpanType.RETRIEVAL)
+        self.assertEqual(selector.collect_list, collect_list)
+        self.assertEqual(
+            selector.span_attributes_processor({
+                SpanAttributes.RETRIEVAL.RETRIEVED_CONTEXTS: ["a", "b"]
+            }),
+            ["a", "b"],
+        )
+
+    def test_on_default_gives_context_relevance_each_retrieved_context(
+        self,
+    ) -> None:
+        provider = _SignatureOnlyProvider()
+        for imp in [
+            provider.context_relevance,
+            provider.context_relevance_with_cot_reasons,
+        ]:
+            with self.subTest(imp=imp.__name__):
+                feedback = Feedback(imp).on_default()
+                self.assertEqual(
+                    set(feedback.selectors), {"question", "context"}
+                )
+                self.assertEqual(
+                    feedback.selectors["question"],
+                    Selector.select_record_input(),
+                )
+                self._assert_selects_retrieved_contexts(
+                    feedback.selectors["context"], collect_list=False
+                )
+                feedback.check_otel_selectors()
+
+    def test_on_default_gives_groundedness_all_retrieved_contexts(self) -> None:
+        provider = _SignatureOnlyProvider()
+        feedback = Feedback(
+            provider.groundedness_measure_with_cot_reasons
+        ).on_default()
+        self.assertEqual(set(feedback.selectors), {"source", "statement"})
+        self._assert_selects_retrieved_contexts(
+            feedback.selectors["source"], collect_list=True
+        )
+        self.assertEqual(
+            feedback.selectors["statement"], Selector.select_record_output()
+        )
+        feedback.check_otel_selectors()
+
+    def _mock_groundedness_with_setting(
+        self, source: str, statement: str, threshold: float = 0.5
+    ) -> float:
+        return 0.3
+
+    def _mock_context_relevance_with_kwargs(
+        self, question: str, context: str, **kwargs
+    ) -> float:
+        return 0.2
+
+    def test_on_default_reads_contexts_when_settings_are_bound_or_kwargs(
+        self,
+    ) -> None:
+        feedback = (
+            Feedback(self._mock_groundedness_with_setting)
+            .with_arguments(threshold=0.7)
+            .on_default()
+        )
+        self._assert_selects_retrieved_contexts(
+            feedback.selectors["source"], collect_list=True
+        )
+        self.assertEqual(
+            feedback.selectors["statement"], Selector.select_record_output()
+        )
+        feedback = Feedback(
+            self._mock_context_relevance_with_kwargs
+        ).on_default()
+        self.assertEqual(
+            feedback.selectors["question"], Selector.select_record_input()
+        )
+        self._assert_selects_retrieved_contexts(
+            feedback.selectors["context"], collect_list=False
+        )
+
+    def test_on_default_keeps_input_output_for_other_provider_metrics(
+        self,
+    ) -> None:
+        provider = _SignatureOnlyProvider()
+        feedback = Feedback(provider.relevance_with_cot_reasons).on_default()
+        self.assertEqual(
+            feedback.selectors,
+            {
+                "prompt": Selector.select_record_input(),
+                "response": Selector.select_record_output(),
+            },
+        )
+        # Here `source` is the text that was summarized, so it is the app
+        # input and not the retrieved contexts.
+        feedback = Feedback(
+            provider.comprehensiveness_with_cot_reasons
+        ).on_default()
+        self.assertEqual(
+            feedback.selectors,
+            {
+                "source": Selector.select_record_input(),
+                "summary": Selector.select_record_output(),
+            },
+        )
+
+    def test_on_default_does_not_guess_inputs_from_elsewhere(self) -> None:
+        provider = _SignatureOnlyProvider()
+        ground_truth = GroundTruthAgreement(
+            [{"query": "q", "expected_response": "r"}], provider=provider
+        )
+        for imp in [
+            provider.citation_accuracy,
+            provider.coherence_across_turns,
+            provider.topic_adherence,
+            provider.tool_selection_with_cot_reasons,
+            ground_truth.ndcg_at_k,
+        ]:
+            with self.subTest(imp=imp.__name__):
+                with self.assertRaises(RuntimeError):
+                    Feedback(imp).on_default()
+
+    def test_on_default_raises_for_rag_metrics_outside_otel_mode(self) -> None:
+        provider = _SignatureOnlyProvider()
+        with mock.patch.dict(os.environ, {"TRULENS_OTEL_TRACING": "0"}):
+            for imp in [
+                provider.context_relevance_with_cot_reasons,
+                provider.groundedness_measure_with_cot_reasons,
+            ]:
+                with self.subTest(imp=imp.__name__):
+                    with self.assertRaises(RuntimeError):
+                        Feedback(imp).on_default()
+
+    def _mock_feedback_function_question_context(
+        self, question: str, context: str
+    ) -> float:
+        return 0.2
+
+    def test_on_default_keeps_mapping_for_two_parameter_rag_names(self) -> None:
+        feedback = Feedback(
+            self._mock_feedback_function_question_context
+        ).on_default()
+        self.assertEqual(
+            feedback.selectors,
+            {
+                "question": Selector.select_record_input(),
+                "context": Selector.select_record_output(),
+            },
+        )

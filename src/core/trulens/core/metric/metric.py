@@ -62,6 +62,15 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+# Argument names that are not the app input or output. `on_default()` does not
+# guess a selector for these.
+_NOT_APP_INPUT_OR_OUTPUT = frozenset({
+    "context",
+    "records",
+    "retrieved_context_chunks",
+    "trace",
+})
 A = TypeVar("A")
 
 ImpCallable = Callable[[A], Union[float, Tuple[float, Dict[str, Any]]]]
@@ -447,6 +456,13 @@ class Metric(feedback_schema.FeedbackDefinition):
         settings such as `criteria` or `temperature` is still evaluated on
         its required inputs.
 
+        A metric with more than two parameters is also checked by argument
+        name. In OTel mode, `question` and `context` get the app input and
+        each retrieved context, and `source` and `statement` get all
+        retrieved contexts and the app output. Other metrics with a
+        `context`, `records`, `retrieved_context_chunks` or `trace` input
+        raise.
+
         Returns a new Metric object with this specification.
         """
 
@@ -478,13 +494,29 @@ class Metric(feedback_schema.FeedbackDefinition):
                 for name in remaining
                 if sig.parameters[name].default is inspect.Parameter.empty
             ]
-        if len(inputs) == 1:
+        can_guess = True
+        unselected = [
+            name for name in sig.parameters if name not in self.selectors
+        ]
+        if len(unselected) > 2:
+            # A metric with more than two parameters raised when `**kwargs`,
+            # settings and bound arguments were counted. Input and output
+            # are only guessed for it when no input is known to come from
+            # somewhere else.
+            context_selectors = self._default_context_selectors(inputs)
+            if context_selectors is not None and is_otel_tracing_enabled():
+                return self.on(context_selectors)
+            can_guess = (
+                context_selectors is None
+                and _NOT_APP_INPUT_OR_OUTPUT.isdisjoint(inputs)
+            )
+        if can_guess and len(inputs) == 1:
             # If there is only one input, we assume it is the output.
             self._print_guessed_selector(
                 inputs[0], select_schema.Select.RecordOutput
             )
             return self.on_output(inputs[0])
-        if len(inputs) == 2:
+        if can_guess and len(inputs) == 2:
             # If there are two inputs, we assume they are the input and
             # output.
             self._print_guessed_selector(
@@ -499,6 +531,27 @@ class Metric(feedback_schema.FeedbackDefinition):
             f"Cannot determine default paths for metric function arguments. "
             f"The metric function has signature {sig}."
         )
+
+    @staticmethod
+    def _default_context_selectors(
+        inputs: List[str],
+    ) -> Optional[Dict[str, Selector]]:
+        """Selectors for the RAG inputs that read the retrieved contexts.
+
+        Context relevance is scored once per context. Groundedness is scored
+        once against all contexts.
+        """
+        if set(inputs) == {"question", "context"}:
+            return {
+                "question": Selector.select_record_input(),
+                "context": Selector.select_context(collect_list=False),
+            }
+        if set(inputs) == {"source", "statement"}:
+            return {
+                "source": Selector.select_context(collect_list=True),
+                "statement": Selector.select_record_output(),
+            }
+        return None
 
     def _print_guessed_selector(self, par_name, par_path):
         if is_otel_tracing_enabled():
