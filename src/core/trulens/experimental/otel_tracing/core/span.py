@@ -339,8 +339,9 @@ def set_genai_generation_attributes(
         operation_name: GenAI operation name (maps to
             ``gen_ai.operation.name``). When ``None`` the attribute is
             not emitted.
-        tools: Provider tool definitions. Only names and parameter schemas are
-            recorded, capped to 16,000 serialized characters.
+        tools: Provider tool definitions. Names, descriptions, and parameter
+            schemas are recorded when ``TRULENS_CAPTURE_TOOL_PAYLOADS`` is
+            enabled, capped to 16,000 serialized characters.
     """
     if operation_name is not None:
         set_span_attribute_safely(
@@ -364,7 +365,9 @@ def set_genai_generation_attributes(
         set_span_attribute_safely(
             span, GenAIAttributes.SYSTEM.NAME, provider_name
         )
-    if tools is not None:
+    if tools is not None and os.environ.get(
+        "TRULENS_CAPTURE_TOOL_PAYLOADS", ""
+    ).lower() in {"1", "true", "yes"}:
         definitions = []
         for tool in tools if isinstance(tools, (list, tuple)) else [tools]:
             if not isinstance(tool, dict):
@@ -374,10 +377,13 @@ def set_genai_generation_attributes(
                 continue
             schema = function.get("parameters", function.get("input_schema"))
             if schema is not None:
-                definitions.append({
+                definition = {
                     "name": function["name"],
                     "parameters": schema,
-                })
+                }
+                if function.get("description") is not None:
+                    definition["description"] = function["description"]
+                definitions.append(definition)
         if definitions:
             serialized_definitions = []
             serialized_length = 2  # Opening and closing brackets.

@@ -916,6 +916,10 @@ class Selector:
     def select_tool_definitions(ignore_none_values: bool = True) -> Selector:
         """Return tool parameter schemas keyed by tool name.
 
+        Provider schemas are recorded only when
+        ``TRULENS_CAPTURE_TOOL_PAYLOADS=true`` is set before tracing. MCP input
+        schemas are recorded separately and do not require that flag.
+
         The normalized ``gen_ai.tool.definitions`` attribute is preferred.
         Recorded ``call.kwargs.tools`` is a best-effort compatibility fallback
         for older traces created before normalized definition recording; its

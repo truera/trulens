@@ -28,6 +28,10 @@ def tool_argument_validity(
 ) -> Tuple[Optional[float], Dict[str, Any]]:
     """Validate tool-call arguments against their recorded JSON schemas.
 
+    Provider tool schemas are available only when
+    ``TRULENS_CAPTURE_TOOL_PAYLOADS=true`` is set before tracing. MCP input
+    schemas are recorded separately and do not require that flag.
+
     Calls whose tool name has no known schema are excluded from the score.
     Invalid calls are reported with their span ids and validation errors.
     """
