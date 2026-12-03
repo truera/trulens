@@ -6,10 +6,14 @@ requires = ["poetry-core"]
 name = "trulens-providers-typesafe"
 version = "2.16.0"
 description = "TypeSafe Jev feedback provider for TruLens."
-authors = ["Snowflake Inc. <ml-observability-wg-dl@snowflake.com>"]
+authors = [
+  "Snowflake Inc. <ml-observability-wg-dl@snowflake.com>",
+]
 license = "MIT"
 readme = "README.md"
-packages = [{ include = "trulens" }]
+packages = [
+  { include = "trulens" },
+]
 homepage = "https://trulens.org/"
 documentation = "https://trulens.org/getting_started/"
 repository = "https://github.com/truera/trulens"

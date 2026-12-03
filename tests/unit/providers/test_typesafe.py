@@ -4,10 +4,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from trulens.providers.typesafe import provider as typesafe_provider
-from typesafe_sdk import Choice
-from typesafe_sdk import Noul
-from typesafe_sdk import Score
+
+pytestmark = pytest.mark.optional
+
+typesafe_provider = pytest.importorskip("trulens.providers.typesafe.provider")
+typesafe_sdk = pytest.importorskip("typesafe_sdk")
+Choice = typesafe_sdk.Choice
+Noul = typesafe_sdk.Noul
+Score = typesafe_sdk.Score
 
 
 class _FakeClient:
