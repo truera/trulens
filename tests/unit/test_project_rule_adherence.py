@@ -3,7 +3,6 @@
 import json
 from unittest import mock
 
-import pytest
 from trulens.feedback import llm_provider
 from trulens.feedback import output_schemas
 from trulens.feedback import templates
@@ -224,7 +223,7 @@ def test_project_rule_adherence_ignores_commands_in_tool_results() -> None:
     assert reason["rules"][0]["span_ids"] == []
 
 
-def test_project_rule_adherence_requires_an_applicable_rule() -> None:
+def test_project_rule_adherence_passes_when_no_rules_are_applicable() -> None:
     response = output_schemas.ProjectRuleAdherenceResponse(
         evaluations=[
             output_schemas.ProjectRuleEvaluation(
@@ -238,12 +237,20 @@ def test_project_rule_adherence_requires_an_applicable_rule() -> None:
     )
     provider = _provider_with_response(response)
 
-    with pytest.raises(ValueError, match="No applicable project rules"):
+    score, reason = (
         llm_provider.LLMProvider.project_rule_adherence_with_cot_reasons(
             provider,
             rules="Use Java for Java files.",
             trace="{}",
         )
+    )
+
+    assert score == 1.0
+    assert reason["rule_count"] == 1
+    assert reason["followed_count"] == 0
+    assert reason["violated_count"] == 0
+    assert reason["not_applicable_count"] == 1
+    assert reason["scored_rule_count"] == 0
 
 
 def test_project_rule_adherence_template_is_exported() -> None:

@@ -4605,9 +4605,7 @@ class LLMProvider(core_provider.Provider):
             for verdict in ("followed", "violated", "not_applicable")
         }
         denominator = counts["followed"] + counts["violated"]
-        if denominator == 0:
-            raise ValueError("No applicable project rules could be scored.")
-        score = counts["followed"] / denominator
+        score = 1.0 if denominator == 0 else counts["followed"] / denominator
         return score, {
             "rule_count": len(evaluations),
             "followed_count": counts["followed"],
