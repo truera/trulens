@@ -127,6 +127,43 @@ def test_text_verdict_lines_are_read_when_the_judge_cannot_use_json() -> None:
     assert meta["turns"][2]["reason"] == "states the final answer"
 
 
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "```json\n{}\n```",
+        "Here are my verdicts:\n```json\n{}\n```",
+        "```\n{}\n```\nLet me know if you need more detail.",
+    ],
+    ids=["fenced", "text-before", "text-after"],
+)
+def test_fenced_json_verdicts_are_read(wrap) -> None:
+    provider = _ScriptedJudgeProvider(
+        wrap.format(_verdicts_json(True, True, False))
+    )
+
+    score, meta = provider.role_adherence_with_cot_reasons(
+        _TUTOR_RECORDS, role=_ROLE
+    )
+
+    assert score == pytest.approx(2 / 3)
+    assert meta["broken_turns"] == [3]
+
+
+def test_verdicts_block_is_read_past_a_later_non_verdict_block() -> None:
+    reply = (
+        f"```json\n{_verdicts_json(True, True, False)}\n```\n"
+        'Notes:\n```json\n["turn 3 gave the answer"]\n```'
+    )
+    provider = _ScriptedJudgeProvider(reply)
+
+    score, meta = provider.role_adherence_with_cot_reasons(
+        _TUTOR_RECORDS, role=_ROLE
+    )
+
+    assert score == pytest.approx(2 / 3)
+    assert meta["broken_turns"] == [3]
+
+
 def test_structured_response_object_is_accepted() -> None:
     reply = output_schemas.RoleAdherenceResponse(
         turns=[
@@ -216,6 +253,62 @@ def test_assistant_turn_numbers_counts_role_content_messages() -> None:
         is None
     )
     assert numbers(["not a record"]) is None
+
+
+# The OpenAI chat format gives an assistant message that only calls a tool no
+# content.
+_TOOL_CALL_MESSAGES = [
+    {"role": "user", "content": "What's the weather in Paris?"},
+    {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+            }
+        ],
+    },
+    {"role": "tool", "tool_call_id": "call_1", "content": '{"temp_c": 18}'},
+    {"role": "assistant", "content": "It is 18 C in Paris."},
+]
+
+
+@pytest.mark.parametrize(
+    "empty_message",
+    [
+        _TOOL_CALL_MESSAGES[1],
+        {"role": "assistant", "content": ""},
+        {"role": "assistant", "content": "   "},
+        {"role": "assistant"},
+    ],
+    ids=["tool_call_only", "empty", "blank", "no_content_key"],
+)
+def test_assistant_turn_numbers_skips_messages_without_content(
+    empty_message,
+) -> None:
+    messages = [
+        {"role": "user", "content": "Hi"},
+        empty_message,
+        {"role": "assistant", "content": "Hello"},
+    ]
+
+    assert templates_conversation.assistant_turn_numbers(messages) == [1]
+
+
+def test_tool_call_only_message_is_not_judged_as_a_turn() -> None:
+    provider = _ScriptedJudgeProvider(_verdicts_json(True))
+
+    score, meta = provider.role_adherence_with_cot_reasons(
+        _TOOL_CALL_MESSAGES, role="A friendly weather assistant."
+    )
+
+    assert score == 1.0
+    assert [t["turn"] for t in meta["turns"]] == [1]
 
 
 _MESSAGES = [
