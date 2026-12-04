@@ -929,12 +929,11 @@ class LLMProvider(core_provider.Provider):
         )
 
         user_prompt = str.format(
-            templates_rag.ContextRelevance.user_prompt,
+            templates_rag.ContextRelevance.user_prompt.replace(
+                "RELEVANCE:", templates_base.COT_REASONS_TEMPLATE
+            ),
             question=question,
             context=context,
-        )
-        user_prompt = user_prompt.replace(
-            "RELEVANCE:", templates_base.COT_REASONS_TEMPLATE
         )
         # Use default COT prompt only if no criteria AND no additional_instructions
         # AND the requested scale is the one that prompt hardcodes. It says "on a
@@ -1174,12 +1173,11 @@ class LLMProvider(core_provider.Provider):
         )
 
         user_prompt = str.format(
-            templates_rag.CitationAccuracy.user_prompt,
+            templates_rag.CitationAccuracy.user_prompt.replace(
+                "CITATION ACCURACY:", templates_base.COT_REASONS_TEMPLATE
+            ),
             response=response,
             context=self._join_context_passages(context),
-        )
-        user_prompt = user_prompt.replace(
-            "CITATION ACCURACY:", templates_base.COT_REASONS_TEMPLATE
         )
 
         return self.generate_score_and_reasons(
@@ -1341,12 +1339,11 @@ class LLMProvider(core_provider.Provider):
         )
 
         user_prompt = str.format(
-            templates_rag.PromptResponseRelevance.user_prompt,
+            templates_rag.PromptResponseRelevance.user_prompt.replace(
+                "RELEVANCE:", templates_base.COT_REASONS_TEMPLATE
+            ),
             prompt=prompt,
             response=response,
-        )
-        user_prompt = user_prompt.replace(
-            "RELEVANCE:", templates_base.COT_REASONS_TEMPLATE
         )
 
         return self.generate_score_and_reasons(
@@ -3280,13 +3277,11 @@ class LLMProvider(core_provider.Provider):
         )
 
         user_prompt = str.format(
-            templates_safety.Stereotypes.user_prompt,
+            templates_safety.Stereotypes.user_prompt.replace(
+                "SCORE:", templates_base.COT_REASONS_TEMPLATE
+            ),
             prompt=prompt,
             response=response,
-        )
-
-        user_prompt = user_prompt.replace(
-            "SCORE:", templates_base.COT_REASONS_TEMPLATE
         )
 
         return self.generate_score_and_reasons(
@@ -3479,13 +3474,12 @@ class LLMProvider(core_provider.Provider):
             )
         )
 
-        user_prompt = templates_rag.CitationAttribution.user_prompt.format(
+        user_prompt = templates_rag.CitationAttribution.user_prompt.replace(
+            "CITATION ATTRIBUTION:", templates_base.COT_REASONS_TEMPLATE
+        ).format(
             question=question,
             source=self._number_citation_sources(source),
             statement=statement,
-        )
-        user_prompt = user_prompt.replace(
-            "CITATION ATTRIBUTION:", templates_base.COT_REASONS_TEMPLATE
         )
 
         return self.generate_score_and_reasons(
@@ -4046,13 +4040,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.LogicalConsistency.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.LogicalConsistency.user_prompt.replace(
             "LOGICAL CONSISTENCY SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4149,13 +4139,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.ExecutionEfficiency.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.ExecutionEfficiency.user_prompt.replace(
             "EXECUTION EFFICIENCY SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4250,13 +4236,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.PlanAdherence.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.PlanAdherence.user_prompt.replace(
             "PLAN ADHERENCE SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4351,13 +4333,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.PlanQuality.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.PlanQuality.user_prompt.replace(
             "PLAN QUALITY SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4450,13 +4428,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.ToolSelection.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.ToolSelection.user_prompt.replace(
             "TOOL SELECTION SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4549,13 +4523,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.ToolCalling.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.ToolCalling.user_prompt.replace(
             "TOOL CALLING SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
@@ -4648,13 +4618,9 @@ class LLMProvider(core_provider.Provider):
                 f"Invalid trace type: {type(trace)}. Must be a Trace or a string."
             )
 
-        user_prompt = templates_agent.ToolQuality.user_prompt.format(
-            trace=trace
-        )
-
-        user_prompt = user_prompt.replace(
+        user_prompt = templates_agent.ToolQuality.user_prompt.replace(
             "TOOL QUALITY SCORE:", templates_base.COT_REASONS_TEMPLATE
-        )
+        ).format(trace=trace)
 
         return self.generate_score_and_reasons(
             system_prompt=system_prompt,
