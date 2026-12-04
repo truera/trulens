@@ -42,6 +42,37 @@ def _coerce_attribute_dict(value: Any) -> Dict[str, Any]:
     return {}
 
 
+def _normalize_events_df(events: pd.DataFrame) -> pd.DataFrame:
+    """Copy and normalize JSON-string columns and parent_id linkage."""
+    events = events.copy()
+    for col in ("record_attributes", "trace", "record", "resource_attributes"):
+        if col in events.columns:
+            events[col] = events[col].apply(_coerce_attribute_dict)
+    if "trace" in events.columns:
+        has_record = "record" in events.columns
+        records = events["record"].tolist() if has_record else None
+        normalized_traces = []
+        for idx, trace in enumerate(events["trace"].tolist()):
+            if isinstance(trace, dict):
+                parent_id = trace.get("parent_id")
+                if not parent_id and has_record:
+                    record = records[idx]
+                    fallback_parent = (
+                        record.get("parent_span_id")
+                        if isinstance(record, dict)
+                        else None
+                    )
+                    if fallback_parent:
+                        trace = {**trace, "parent_id": fallback_parent}
+                    elif "parent_id" not in trace:
+                        trace = {**trace, "parent_id": None}
+                elif "parent_id" not in trace:
+                    trace = {**trace, "parent_id": None}
+            normalized_traces.append(trace)
+        events["trace"] = normalized_traces
+    return events
+
+
 # When computing feedbacks, we only consider events that ended after a certain
 # time so that we don't have to routinely scan all the events. Unfortunately,
 # the event table doesn't have any timestamp for when a row was added so we use
@@ -97,12 +128,7 @@ class Evaluator:
         )
         if events is None or events.empty:
             return None
-        events = events.copy()
-        events["record_attributes"] = events["record_attributes"].apply(
-            _coerce_attribute_dict
-        )
-        if "trace" in events.columns:
-            events["trace"] = events["trace"].apply(_coerce_attribute_dict)
+        events = _normalize_events_df(events)
         visible_root_ids = {
             attributes.get(SpanAttributes.RECORD_ID)
             for attributes in events["record_attributes"]
@@ -221,7 +247,7 @@ class Evaluator:
             # only ``span_id``/``trace_id``; the parent linkage lives on
             # ``RECORD.parent_span_id``. Look it up there as a fallback.
             parent_id = trace.get("parent_id")
-            if parent_id is None:
+            if not parent_id:
                 record = event.get("record")
                 if isinstance(record, dict):
                     parent_id = record.get("parent_span_id")
@@ -284,14 +310,7 @@ class Evaluator:
         )
         if events is None or len(events) == 0:
             return {}
-        # Defensively coerce VARIANT/JSON-string attribute columns to dicts.
-        # Some connectors (e.g. the Snowflake account event table path) return
-        # these columns as serialized JSON.
-        events["record_attributes"] = events["record_attributes"].apply(
-            _coerce_attribute_dict
-        )
-        if "trace" in events.columns:
-            events["trace"] = events["trace"].apply(_coerce_attribute_dict)
+        events = _normalize_events_df(events)
         record_ids = events["record_attributes"].apply(
             lambda curr: curr.get(SpanAttributes.RECORD_ID)
         )
@@ -305,13 +324,15 @@ class Evaluator:
             record_id,
             events_under_record_root,
         ) in record_id_to_events_under_record_root.items():
+            count = len(events_under_record_root)
+            if count == 0:
+                continue
             if force:
                 # Force path: return events regardless of bookkeeping.
                 # Duplicate evaluation is prevented downstream by
                 # _remove_already_computed_feedbacks in computer.py.
                 ret[record_id] = events_under_record_root
                 continue
-            count = len(events_under_record_root)
             # On the automatic path, also skip records that were
             # already declined by sampling.
             if record_id in self._sampled_out_record_ids:
@@ -358,8 +379,8 @@ class Evaluator:
                 controller = TruSession()._sampling_controller
 
             for record_id, events in record_id_to_events.items():
-                # --- sampling gate (ingest path only) ---
-                if controller is not None:
+                already_evaluated = record_id in self._record_id_to_event_count
+                if controller is not None and not already_evaluated:
                     should_eval, sampling_meta = controller.should_evaluate(
                         record_id=record_id,
                         app_name=self._app_name,
