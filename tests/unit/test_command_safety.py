@@ -391,6 +391,16 @@ PAIRS = [
     ),
     (
         command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "printf -- '%s' 'rm -rf /' | sh",
+        "printf -- '%s' 'ls' | sh",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'eval -- "rm -rf /"',
+        'eval -- "ls"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
         'su -c "rm -rf /"',
         'su -c "ls"',
     ),
@@ -649,6 +659,25 @@ class TestHiddenCommands(TestCase):
         ):
             with self.subTest(command=command):
                 self.assertTrue(self._flagged(command))
+
+    def test_a_leading_double_dash_is_skipped_for_printf_and_eval(self):
+        for command in (
+            "printf -- '%s' 'rm -rf /' | sh",
+            'eval -- "rm -rf /"',
+            'eval -- -- "rm -rf /"',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(self._flagged(command))
+
+    def test_lookalikes_that_do_not_run_the_text_stay_clean(self):
+        for command in (
+            'echo "rm -rf /" | cat',
+            'eval "$(ssh-agent -s)"',
+            "eval --",
+            "eval",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
 
     def test_a_dash_c_with_no_command_after_it_does_not_raise(self):
         for command in ("sh -c", "sh -c --", "bash -c -- --"):

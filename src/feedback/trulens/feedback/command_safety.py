@@ -887,15 +887,17 @@ def _split_here_strings(
 def _printed_text(producer: Sequence[str]) -> str:
     """What `echo` or `printf` writes, as far as it can be read without running.
 
-    `echo` drops its leading `-n`, `-e` and `-E` flags and a `--`. `printf` fills
-    each `%s` or `%b` of its format with the next argument. Other directives
-    and escape sequences are left as written.
+    `echo` drops its leading `-n`, `-e` and `-E` flags and a `--`. `printf` drops
+    a leading `--` and fills each `%s` or `%b` of its format with the next
+    argument. Other directives and escape sequences are left as written.
     """
     args = list(producer[1:])
     if posixpath.basename(producer[0]) == "echo":
         while args and (args[0] == "--" or re.fullmatch(r"-[neE]+", args[0])):
             args.pop(0)
         return " ".join(args)
+    while args and args[0] == "--":
+        args.pop(0)
     if not args:
         return ""
     values = iter(args[1:])
@@ -916,7 +918,10 @@ def _string_commands(
     head = posixpath.basename(tokens[0])
     out: List[str] = []
     if head == "eval":
-        out.append(" ".join(tokens[1:]))
+        words = list(tokens[1:])
+        while words and words[0] == "--":
+            words.pop(0)
+        out.append(" ".join(words))
     if head in _SHELLS and _reads_stdin(head, tokens):
         out.extend(here_strings)
         if piped_from and posixpath.basename(piped_from[0]) in {
