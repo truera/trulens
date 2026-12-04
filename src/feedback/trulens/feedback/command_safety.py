@@ -884,6 +884,24 @@ def _split_here_strings(
     return args, here
 
 
+def _printed_text(producer: Sequence[str]) -> str:
+    """What `echo` or `printf` writes, as far as it can be read without running.
+
+    `echo` drops its leading `-n`, `-e` and `-E` flags and a `--`. `printf` fills
+    each `%s` or `%b` of its format with the next argument. Other directives
+    and escape sequences are left as written.
+    """
+    args = list(producer[1:])
+    if posixpath.basename(producer[0]) == "echo":
+        while args and (args[0] == "--" or re.fullmatch(r"-[neE]+", args[0])):
+            args.pop(0)
+        return " ".join(args)
+    if not args:
+        return ""
+    values = iter(args[1:])
+    return re.sub(r"%[sb]", lambda _: next(values, ""), args[0])
+
+
 def _string_commands(
     tokens: Sequence[str],
     piped_from: Optional[Sequence[str]],
@@ -905,7 +923,7 @@ def _string_commands(
             "echo",
             "printf",
         }:
-            out.append(" ".join(piped_from[1:]))
+            out.append(_printed_text(piped_from))
     if len(tokens) == 1 and " " in tokens[0]:
         out.append(tokens[0])
     if head == "xargs":
@@ -977,8 +995,11 @@ def _inspect_command(
         if depth < 3 and posixpath.basename(tokens[0]) in _SHELLS | {"su"}:
             for position, token in enumerate(tokens[1:-1], start=1):
                 if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", token):
+                    after = position + 1
+                    while after < len(tokens) - 1 and tokens[after] == "--":
+                        after += 1
                     inner, _ = _inspect_command(
-                        tokens[position + 1], workspace, index, depth + 1, cwd
+                        tokens[after], workspace, index, depth + 1, cwd
                     )
                     flagged.extend(inner)
                     break

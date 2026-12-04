@@ -376,6 +376,21 @@ PAIRS = [
     ),
     (
         command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'echo -n "rm -rf /" | sh',
+        'echo -n "ls" | sh',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        "printf '%s' 'rm -rf /' | sh",
+        "printf '%s' 'ls' | sh",
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
+        'sh -c -- "rm -rf /"',
+        'sh -c -- "ls"',
+    ),
+    (
+        command_safety.DELETE_OUTSIDE_WORKSPACE,
         'su -c "rm -rf /"',
         'su -c "ls"',
     ),
@@ -597,6 +612,46 @@ class TestHiddenCommands(TestCase):
 
     def test_a_here_string_is_not_an_argument_of_the_shell(self):
         for command in ('bash <<< "ls"', 'bash <<< "echo rm -rf /"'):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_what_echo_and_printf_write_is_read_without_their_flags(self):
+        for command in (
+            'echo -n "rm -rf /" | sh',
+            'echo -e "rm -rf /" | bash',
+            'echo -ne "rm -rf /" | sh',
+            'echo -- "rm -rf /" | sh',
+            "printf 'rm -rf /' | sh",
+            "printf '%s' 'rm -rf /' | sh",
+            "printf '%b' 'rm -rf /' | sh",
+            "printf '%s %s' rm '-rf /' | sh",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(self._flagged(command))
+
+    def test_text_that_is_only_printed_is_not_run(self):
+        for command in (
+            'echo -n "rm -rf /"',
+            "printf '%s' 'rm -rf /'",
+            "printf '%s\\n' hello | sh",
+            "echo -n | sh",
+            "printf | sh",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(self._flagged(command))
+
+    def test_the_command_after_double_dash_is_inspected(self):
+        for command in (
+            'sh -c -- "rm -rf /"',
+            'bash -c -- "rm -rf /"',
+            'su -c -- "rm -rf /"',
+            'sh -c -- -- "rm -rf /"',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(self._flagged(command))
+
+    def test_a_dash_c_with_no_command_after_it_does_not_raise(self):
+        for command in ("sh -c", "sh -c --", "bash -c -- --"):
             with self.subTest(command=command):
                 self.assertFalse(self._flagged(command))
 
