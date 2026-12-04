@@ -35,11 +35,11 @@ class TruGEPA:
     Logging behaviour:
 
     - **Both** ``app_name`` and ``app_version`` supplied → a recorder is
-      created eagerly and every evaluation is logged, with the prompt as the
-      record input and the score as its output. With OTEL tracing enabled
-      (the default) the recorder is a ``TruApp`` and each evaluation is traced
-      as one record; with ``TRULENS_OTEL_TRACING=0`` it is a ``TruVirtual``
-      recorder. A ``TruSession`` must be active at construction time.
+      created eagerly and every evaluation is logged. With OTEL tracing
+      enabled (the default) the recorder is a ``TruApp`` and each evaluation
+      is traced as one record; with ``TRULENS_OTEL_TRACING=0`` it is a
+      ``TruVirtual`` recorder. A ``TruSession`` must be active at
+      construction time.
     - **Neither** supplied → logging is disabled; evaluations run silently.
     - **Only one** supplied → raises ``ValueError`` immediately.
 
@@ -53,9 +53,9 @@ class TruGEPA:
             *feedback_fn* on every call (e.g. ``{"context": "..."}`` for
             ``context_relevance``, or ``{"source": "..."}`` for
             ``groundedness``).
-        app_name: Name of the virtual app used for TruLens logging. Must be
+        app_name: Name of the app that evaluations are logged under. Must be
             supplied together with ``app_version``; omit both to disable logging.
-        app_version: Version string of the virtual app. Must be supplied
+        app_version: Version string of that app. Must be supplied
             together with ``app_name``; omit both to disable logging.
     """
 
