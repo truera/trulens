@@ -1,3 +1,4 @@
+import operator
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -150,9 +151,51 @@ def _highlight_variance(row: pd.Series):
     return colors
 
 
+def _metric_version_col(metric: str, version: str) -> str:
+    """Name of the column holding `metric` (or `record_id`) for one app version.
+
+    `_render_shared_records` renames each app's columns with this, and the
+    filters and the Diff / Std Dev columns look them up with it, so the three
+    always agree on the name.
+    """
+    return f"{metric}_{version}"
+
+
+_FILTER_OPERATORS = {
+    ">": operator.gt,
+    "<": operator.lt,
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    "<=": operator.le,
+}
+
+
+def _filter_mask(
+    df: pd.DataFrame,
+    feedback_col: str,
+    op: str,
+    app1: str,
+    app2: Optional[str] = None,
+    value: Optional[float] = None,
+) -> pd.Series:
+    """Rows of `df` that pass one Advanced Filters clause.
+
+    Compares `feedback_col` for `app1` against `value`, or against the same
+    metric for `app2` when no value is given. The columns are looked up by
+    name, so any app version name works and nothing in it is run as code.
+    """
+    compare = _FILTER_OPERATORS[op]
+    left = df[_metric_version_col(feedback_col, app1)]
+    if value is not None:
+        return compare(left, value)
+    return compare(left, df[_metric_version_col(feedback_col, app2)])
+
+
 def _render_advanced_filters(
     query_col: pd.DataFrame,
     feedback_cols: List[str],
+    app_versions: List[str],
 ):
     def handle_add_clause():
         st.session_state[f"{page_name}.record_filter.n_clauses"] = (
@@ -176,10 +219,12 @@ def _render_advanced_filters(
             label_visibility="collapsed",
             key=f"{page_name}.record_filter.clause_{idx}.sort_by",
         )
+        metric_cols = {
+            _metric_version_col(feedback_col, version): version
+            for version in app_versions
+        }
         relevant_app_versions = [
-            col[len(feedback_col) + 1 :]
-            for col in query_col.columns
-            if col.startswith(feedback_col)
+            metric_cols[col] for col in query_col.columns if col in metric_cols
         ]
 
         operator = st_cols[2].selectbox(
@@ -300,16 +345,16 @@ def _render_advanced_filters(
                 operator = filter_dict["operator"]
                 feedback_col = filter_dict["feedback_col"]
 
-                if value is not None:
-                    out = out[
-                        eval(f"out['{feedback_col}_{app1}'] {operator} {value}")
-                    ]
-                else:
-                    out = out[
-                        eval(
-                            f"out['{feedback_col}_{app1}'] {operator} out['{feedback_col}_{app2}']"
-                        )
-                    ]
+                out = out[
+                    _filter_mask(
+                        out,
+                        feedback_col,
+                        operator,
+                        app1,
+                        app2=app2,
+                        value=value,
+                    )
+                ]
 
     if out is not None:
         if len(out) == len(query_col):
@@ -470,7 +515,9 @@ def _render_shared_records(
         if query_col is None:
             query_col = app_df[cols].rename(
                 columns=lambda x: (
-                    f"{x}_{version}" if x in cols and x != "input" else x
+                    _metric_version_col(x, version)
+                    if x in cols and x != "input"
+                    else x
                 )
             )
         else:
@@ -480,15 +527,17 @@ def _render_shared_records(
                 on="input",
             ).rename(
                 columns=lambda x: (
-                    f"{x}_{version}" if x in cols and x != "input" else x
+                    _metric_version_col(x, version)
+                    if x in cols and x != "input"
+                    else x
                 )
             )
     assert query_col is not None
 
     record_id_cols = [
-        f"record_id_{version}"
+        _metric_version_col("record_id", version)
         for version in app_versions
-        if f"record_id_{version}" in query_col.columns
+        if _metric_version_col("record_id", version) in query_col.columns
     ]
     # sort query_col columns
     query_col = query_col[sorted(query_col.columns)].set_index("input")
@@ -497,7 +546,7 @@ def _render_shared_records(
         st.warning("No shared records found.")
         return
 
-    _render_advanced_filters(query_col, feedback_cols)
+    _render_advanced_filters(query_col, feedback_cols, app_versions)
     query_col = st.session_state.get(
         f"{page_name}.record_filter.result", query_col
     )
@@ -510,19 +559,20 @@ def _render_shared_records(
     for feedback_col_name in feedback_cols:
         diff_col_name = f"{feedback_col_name} {col_suffix}"
         diff_cols.append(diff_col_name)
+        version_cols = list(
+            dict.fromkeys(
+                _metric_version_col(feedback_col_name, version)
+                for version in app_versions
+            )
+        )
 
         if len(col_data) == 2:
             query_col[diff_col_name] = np.abs(
-                query_col
-                .iloc[:, query_col.columns.str.startswith(feedback_col_name)]
-                .diff(axis=1)
-                .iloc[:, 1]
+                query_col[version_cols].diff(axis=1).iloc[:, 1]
             )
         else:
             diff_col_name = feedback_col_name + " Std Dev"
-            query_col[diff_col_name] = query_col.iloc[
-                :, query_col.columns.str.startswith(feedback_col_name)
-            ].std(axis=1)
+            query_col[diff_col_name] = query_col[version_cols].std(axis=1)
 
     agg_diff_col = f"Mean {col_suffix}"
     query_col[agg_diff_col] = query_col[diff_cols].mean(axis=1)
@@ -781,7 +831,7 @@ def render_app_comparison(app_name: str):
     for app_id, data in col_data.items():
         records = data["records"]
         version = data["version"]
-        record_id_col = f"record_id_{version}"
+        record_id_col = _metric_version_col("record_id", version)
         if record_id_col in selected_record_ids:
             selected = selected_record_ids[record_id_col].iloc[0]
         else:
