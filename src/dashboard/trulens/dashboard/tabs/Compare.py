@@ -150,6 +150,16 @@ def _highlight_variance(row: pd.Series):
     return colors
 
 
+def _metric_version_col(metric: str, version: str) -> str:
+    """Name of the column holding `metric` (or `record_id`) for one app version.
+
+    `_render_shared_records` renames each app's columns with this, and the
+    filters and the Diff / Std Dev columns look them up with it, so the three
+    always agree on the name.
+    """
+    return f"{metric}_{version}"
+
+
 def _render_advanced_filters(
     query_col: pd.DataFrame,
     feedback_cols: List[str],
@@ -178,7 +188,8 @@ def _render_advanced_filters(
             key=f"{page_name}.record_filter.clause_{idx}.sort_by",
         )
         metric_cols = {
-            f"{feedback_col}_{version}": version for version in app_versions
+            _metric_version_col(feedback_col, version): version
+            for version in app_versions
         }
         relevant_app_versions = [
             metric_cols[col] for col in query_col.columns if col in metric_cols
@@ -304,12 +315,14 @@ def _render_advanced_filters(
 
                 if value is not None:
                     out = out[
-                        eval(f"out['{feedback_col}_{app1}'] {operator} {value}")
+                        eval(
+                            f"out['{_metric_version_col(feedback_col, app1)}'] {operator} {value}"
+                        )
                     ]
                 else:
                     out = out[
                         eval(
-                            f"out['{feedback_col}_{app1}'] {operator} out['{feedback_col}_{app2}']"
+                            f"out['{_metric_version_col(feedback_col, app1)}'] {operator} out['{_metric_version_col(feedback_col, app2)}']"
                         )
                     ]
 
@@ -472,7 +485,9 @@ def _render_shared_records(
         if query_col is None:
             query_col = app_df[cols].rename(
                 columns=lambda x: (
-                    f"{x}_{version}" if x in cols and x != "input" else x
+                    _metric_version_col(x, version)
+                    if x in cols and x != "input"
+                    else x
                 )
             )
         else:
@@ -482,15 +497,17 @@ def _render_shared_records(
                 on="input",
             ).rename(
                 columns=lambda x: (
-                    f"{x}_{version}" if x in cols and x != "input" else x
+                    _metric_version_col(x, version)
+                    if x in cols and x != "input"
+                    else x
                 )
             )
     assert query_col is not None
 
     record_id_cols = [
-        f"record_id_{version}"
+        _metric_version_col("record_id", version)
         for version in app_versions
-        if f"record_id_{version}" in query_col.columns
+        if _metric_version_col("record_id", version) in query_col.columns
     ]
     # sort query_col columns
     query_col = query_col[sorted(query_col.columns)].set_index("input")
@@ -514,7 +531,8 @@ def _render_shared_records(
         diff_cols.append(diff_col_name)
         version_cols = list(
             dict.fromkeys(
-                f"{feedback_col_name}_{version}" for version in app_versions
+                _metric_version_col(feedback_col_name, version)
+                for version in app_versions
             )
         )
 
@@ -783,7 +801,7 @@ def render_app_comparison(app_name: str):
     for app_id, data in col_data.items():
         records = data["records"]
         version = data["version"]
-        record_id_col = f"record_id_{version}"
+        record_id_col = _metric_version_col("record_id", version)
         if record_id_col in selected_record_ids:
             selected = selected_record_ids[record_id_col].iloc[0]
         else:
