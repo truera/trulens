@@ -205,6 +205,38 @@ class TestOpenAICallbackCostAccumulation(unittest.TestCase):
                     openai_endpoint.token_cost_for_model(model, 150, 30),
                 )
 
+    def test_stream_closes_generation_on_any_finish_reason(self):
+        """A stream that stops for a reason other than "stop" still counts."""
+        from openai.types.chat import ChatCompletionChunk
+
+        for finish_reason in ("stop", "length", "tool_calls", "content_filter"):
+            with self.subTest(finish_reason=finish_reason):
+                callback = OpenAICallback(
+                    endpoint=core_endpoint.Endpoint(name="test-endpoint")
+                )
+                for delta, reason in (
+                    ({"content": "hi"}, None),
+                    ({}, finish_reason),
+                ):
+                    callback.handle_generation_chunk(
+                        ChatCompletionChunk.model_validate({
+                            "id": "chatcmpl-1",
+                            "created": 0,
+                            "model": "gpt-4o-mini",
+                            "object": "chat.completion.chunk",
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": delta,
+                                    "finish_reason": reason,
+                                }
+                            ],
+                        })
+                    )
+
+                self.assertEqual(callback.cost.n_successful_requests, 1)
+                self.assertEqual(callback.chunks, [])
+
 
 if __name__ == "__main__":
     unittest.main()
