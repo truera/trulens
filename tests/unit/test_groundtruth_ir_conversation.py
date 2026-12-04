@@ -58,6 +58,23 @@ def test_unscoped_recall_keeps_existing_aggregate_behavior(agreement):
     )
 
 
+@pytest.mark.parametrize(
+    "metric_name",
+    ["ndcg_at_k", "precision_at_k", "recall_at_k", "mrr", "ir_hit_rate"],
+)
+def test_ir_metrics_default_to_instance_conversation_id(agreement, metric_name):
+    scoped = feedback_groundtruth.GroundTruthAgreement(
+        ground_truth=agreement.ground_truth,
+        provider=dummy_provider.DummyProvider(),
+        conversation_id="dark",
+    )
+    metric = getattr(scoped, metric_name)
+    retrieved = ["User prefers dark mode"]
+
+    assert metric("preferences?", retrieved) == 1.0
+    assert metric("preferences?", retrieved, conversation_id="light") == 0.0
+
+
 def test_callable_ground_truth_receives_conversation_id():
     agreement = feedback_groundtruth.GroundTruthAgreement(
         ground_truth=_callable_ground_truth,
@@ -69,6 +86,24 @@ def test_callable_ground_truth_receives_conversation_id():
             "preferences?", ["User prefers dark mode"], conversation_id="dark"
         )
         == 1.0
+    )
+    assert (
+        agreement.recall_at_k(
+            "preferences?", ["User prefers dark mode"], conversation_id="light"
+        )
+        == 0.0
+    )
+
+
+def test_callable_ground_truth_uses_instance_conversation_id():
+    agreement = feedback_groundtruth.GroundTruthAgreement(
+        ground_truth=_callable_ground_truth,
+        provider=dummy_provider.DummyProvider(),
+        conversation_id="dark",
+    )
+
+    assert (
+        agreement.recall_at_k("preferences?", ["User prefers dark mode"]) == 1.0
     )
     assert (
         agreement.recall_at_k(
