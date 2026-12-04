@@ -478,7 +478,7 @@ class Selector:
     conversation_level: bool = False
     function_name: Optional[str] = None
     span_name: Optional[str] = None
-    span_type: Optional[str] = None
+    span_type: Optional[Union[str, Sequence[str]]] = None
     include_tool_calls: bool = False
     max_tool_result_chars: int = 2_000
 
