@@ -923,6 +923,60 @@ class TestOtelFeedbackComputation(OtelTestCase):
             events.iloc[1]["record_attributes"][SpanAttributes.EVAL_ROOT.ERROR]
         )
 
+    def test_aggregation_zip_pairs_list_arguments(self) -> None:
+        # With combinations=ZIP the list items of `xs` and `ys` are paired by
+        # position, so the judge runs twice, not on all four pairs.
+        from trulens.core.schema import feedback as feedback_schema
+
+        def multiply(a: float, b: float) -> float:
+            return a * b
+
+        f_custom = Metric(
+            implementation=multiply,
+            name="zipped",
+            selectors={
+                "a": Selector(
+                    span_type=SpanAttributes.SpanType.RECORD_ROOT,
+                    function_attribute="xs",
+                    collect_list=False,
+                ),
+                "b": Selector(
+                    span_type=SpanAttributes.SpanType.RECORD_ROOT,
+                    function_attribute="ys",
+                    collect_list=False,
+                ),
+            },
+        ).aggregate(combinations=feedback_schema.FeedbackCombinations.ZIP)
+
+        class _App:
+            @instrument(span_type=SpanAttributes.SpanType.RECORD_ROOT)
+            def invoke(self, xs: List[int], ys: List[int]) -> float:
+                return 0.0
+
+        app = _App()
+        tru_app = TruApp(
+            app, app_name="Simple App", app_version="v1", feedbacks=[f_custom]
+        )
+        with tru_app:
+            app.invoke([2, 3], [5, 7])
+        TruSession().force_flush()
+        tru_app.compute_feedbacks()
+        TruSession().force_flush()
+
+        events = self._get_events()
+        self.assertEqual(len(events), 4)
+        self.assertListEqual(
+            [2 * 5, 3 * 7],
+            [
+                curr["record_attributes"][SpanAttributes.EVAL.SCORE]
+                for _, curr in events.iloc[2:].iterrows()
+            ],
+        )
+        self.assertEqual(
+            np.mean([2 * 5, 3 * 7]),
+            events.iloc[1]["record_attributes"][SpanAttributes.EVAL_ROOT.SCORE],
+        )
+
     def test_compute_feedbacks_on_events(self) -> None:
         # Create apps.
         class _TestApp:
