@@ -1,5 +1,6 @@
 """Unit tests for trulens-apps-gepa (TruGEPA and run_evolution)."""
 
+import math
 from unittest import TestCase
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -240,3 +241,65 @@ class TestRunEvolution(TestCase):
         )
         self.assertIsInstance(best, str)
         self.assertAlmostEqual(score, 0.5)
+
+
+    def test_non_finite_base_does_not_block_evolution(self):
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.subTest(score=invalid):
+                scores = {"base": invalid, "base!": 0.4, "base!!": 0.9}
+                best, score, history = run_evolution(
+                    base_prompt="base",
+                    fitness_fn=lambda p: scores.get(p, 0.1),
+                    mutate_fn=lambda p: p + "!",
+                    n_generations=3,
+                    population_size=3,
+                    top_k=1,
+                    seed=0,
+                )
+                self.assertEqual((best, score), ("base!!", 0.9))
+                self.assertEqual([s for _, s in history], [0.4, 0.9, 0.9])
+
+    def test_non_finite_mutations_rank_below_negative_finite_score(self):
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.subTest(score=invalid):
+                best, score, _ = run_evolution(
+                    base_prompt="base",
+                    fitness_fn=lambda p: -0.5 if p == "base" else invalid,
+                    mutate_fn=lambda p: p + "!",
+                    n_generations=2,
+                    population_size=3,
+                    top_k=1,
+                    seed=0,
+                )
+                self.assertEqual((best, score), ("base", -0.5))
+
+    def test_invalid_first_generation_does_not_win_final_selection(self):
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.subTest(score=invalid):
+                scores = iter([invalid, invalid, 0.4, 0.9])
+                best, score, history = run_evolution(
+                    base_prompt="base",
+                    fitness_fn=lambda p: next(scores),
+                    mutate_fn=lambda p: p + "!",
+                    n_generations=2,
+                    population_size=2,
+                    top_k=1,
+                    seed=0,
+                )
+                self.assertEqual((best, score), ("base!", 0.9))
+                self.assertIs(history[0][1], invalid)
+                self.assertEqual(history[1], ("base!", 0.9))
+
+    def test_all_non_finite_scores_raise_error(self):
+        for invalid in (math.nan, math.inf, -math.inf):
+            with self.subTest(score=invalid):
+                with self.assertRaisesRegex(ValueError, "no finite fitness"):
+                    run_evolution(
+                        base_prompt="base",
+                        fitness_fn=lambda p: invalid,
+                        mutate_fn=lambda p: p + "!",
+                        n_generations=3,
+                        population_size=3,
+                        top_k=1,
+                        seed=0,
+                    )
