@@ -12,7 +12,7 @@ source:
   {% else %}
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name.replace('-', '_') }}-{{ version }}.tar.gz
   # Get SHA256 from https://pypi.org/project/trulens-otel-semconv/#files
-  sha256: 21d82cac5ac1a193c4c7ada3ad76d6eab3280a4e31fb094bc56c59ad319c6fea
+  sha256: 364b9b8d759d7cb4ddff8077464126e7e4c948f94cee9a41e88f6aaa1340adbb
   {% endif %}
 
 build:

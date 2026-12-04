@@ -12,7 +12,7 @@ source:
   {% else %}
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name.replace('-', '_') }}-{{ version }}.tar.gz
   # Get SHA256 from https://pypi.org/project/trulens-feedback/#files
-  sha256: 7cf784471c33c656a6b11a2041b5bf046efbbfe1e8282c13ed28615109be2050
+  sha256: 5828e14f371d54029551601054a352d00446e89e6cc7db529b96868880adad64
   {% endif %}
 
 build:
