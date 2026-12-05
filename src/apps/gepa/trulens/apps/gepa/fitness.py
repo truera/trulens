@@ -135,6 +135,8 @@ class TruGEPA:
 def _fitness_rank(candidate: Tuple[str, float]) -> float:
     """Rank non-finite scores below every finite score."""
     score = candidate[1]
+    # -inf ensures NaN, inf, and -inf all rank below any finite score,
+    # including negative finite values.
     return score if math.isfinite(score) else -math.inf
 
 
@@ -176,8 +178,8 @@ def run_evolution(
         A three-tuple ``(best_prompt, best_score, history)`` where *history*
         is a list of ``(best_prompt_in_generation, best_score_in_generation)``
         pairs, one entry per generation. Non-finite scores rank below finite
-        scores, but remain unchanged in history if an entire generation has
-        no finite score.
+        scores for selection, but are preserved as-is in the generation
+        history.
 
     Raises:
         ValueError: If top_k is not less than population_size or no finite
