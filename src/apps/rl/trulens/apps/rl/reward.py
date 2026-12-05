@@ -331,7 +331,10 @@ class TRLRewardAdapter(RewardFunction):
 
         The dataset columns and `completion_ids` hold one entry per completion,
         and each sample gets its own entry. `trainer_state`, `log_extra` and
-        `log_metric` go to every sample unchanged.
+        `log_metric` go to every sample unchanged. The split goes by length
+        alone: any list as long as the batch is indexed per sample. That fits
+        how TRL builds its columns, but a caller other than TRL that passes a
+        list meant for the whole batch, of that same length, gets it split too.
 
         Args:
             prompts: The prompts of the batch.
