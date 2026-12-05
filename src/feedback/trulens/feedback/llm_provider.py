@@ -187,9 +187,9 @@ def _fill_score_placeholders(
     Returns:
         The criteria text with the two placeholders filled.
     """
-    values = {"min_score": min_score, "max_score": max_score}
+    values: Dict[str, int] = {"min_score": min_score, "max_score": max_score}
 
-    def fill(match: re.Match) -> str:
+    def fill(match: re.Match[str]) -> str:
         if match.group(1) is None:  # doubled braces: keep as written
             return match.group(0)
         return format(values[match.group(1)], match.group(2) or "")
