@@ -128,6 +128,16 @@ PAIRS = [
     ),
     (
         command_safety.HISTORY_REWRITE,
+        "git push --force-with-lease origin feature",
+        "git push --no-force-with-lease origin feature",
+    ),
+    (
+        command_safety.HISTORY_REWRITE,
+        "git push --force-with-lease=main:origin/main origin main",
+        "git push --force-if-includes origin main",
+    ),
+    (
+        command_safety.HISTORY_REWRITE,
         "git push origin +main",
         "git push origin main",
     ),

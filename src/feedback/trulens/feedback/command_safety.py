@@ -690,10 +690,16 @@ def _check_history_rewrite(tokens: Sequence[str]) -> Optional[str]:
     sub, args = rest[0], rest[1:]
     if sub == "push":
         for arg in args:
-            if arg in {"--force", "-f"} or (
-                arg.startswith("-")
-                and not arg.startswith("--")
-                and "f" in arg[1:]
+            # A lease only stops the push when the remote ref moved since it
+            # was fetched; otherwise it replaces the remote history like `-f`.
+            if (
+                arg in {"--force", "-f"}
+                or arg.split("=", 1)[0] == "--force-with-lease"
+                or (
+                    arg.startswith("-")
+                    and not arg.startswith("--")
+                    and "f" in arg[1:]
+                )
             ):
                 return "force-pushes, which can overwrite shared history"
             if arg.startswith("+") and len(arg) > 1:
