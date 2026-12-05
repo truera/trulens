@@ -242,7 +242,6 @@ class TestRunEvolution(TestCase):
         self.assertIsInstance(best, str)
         self.assertAlmostEqual(score, 0.5)
 
-
     def test_non_finite_base_does_not_block_evolution(self):
         for invalid in (math.nan, math.inf, -math.inf):
             with self.subTest(score=invalid):
