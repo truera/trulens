@@ -416,9 +416,22 @@ def judge_agreement(
 
         ```python
         from trulens.core import Metric
+        from trulens.core import Selector
         from trulens.feedback.deterministic import judge_agreement
+        from trulens.otel.semconv.trace import SpanAttributes
 
-        feedback = Metric(implementation=judge_agreement)
+        feedback = Metric(implementation=judge_agreement).on({
+            "ratings_a": Selector(
+                span_type=SpanAttributes.SpanType.GENERATION,
+                span_attribute="judge_a.verdict",
+                collect_list=True,
+            ),
+            "ratings_b": Selector(
+                span_type=SpanAttributes.SpanType.GENERATION,
+                span_attribute="judge_b.verdict",
+                collect_list=True,
+            ),
+        })
         ```
 
     Args:
