@@ -62,17 +62,22 @@ def test_unscoped_recall_keeps_existing_aggregate_behavior(agreement):
     "metric_name",
     ["ndcg_at_k", "precision_at_k", "recall_at_k", "mrr", "ir_hit_rate"],
 )
-def test_ir_metrics_default_to_instance_conversation_id(agreement, metric_name):
-    scoped = feedback_groundtruth.GroundTruthAgreement(
-        ground_truth=agreement.ground_truth,
+def test_instance_conversation_id_keeps_untagged_ir_rows(metric_name):
+    agreement = feedback_groundtruth.GroundTruthAgreement(
+        ground_truth=[
+            {
+                "query": "preferences?",
+                "expected_chunks": [{"text": "User prefers dark mode"}],
+            }
+        ],
         provider=dummy_provider.DummyProvider(),
         conversation_id="dark",
     )
-    metric = getattr(scoped, metric_name)
+    metric = getattr(agreement, metric_name)
     retrieved = ["User prefers dark mode"]
 
     assert metric("preferences?", retrieved) == 1.0
-    assert metric("preferences?", retrieved, conversation_id="light") == 0.0
+    assert math.isnan(metric("preferences?", retrieved, conversation_id="dark"))
 
 
 def test_callable_ground_truth_receives_conversation_id():
@@ -95,9 +100,13 @@ def test_callable_ground_truth_receives_conversation_id():
     )
 
 
-def test_callable_ground_truth_uses_instance_conversation_id():
+def test_instance_conversation_id_keeps_one_argument_callable_compatible():
+    def one_argument_ground_truth(query):
+        assert query == "preferences?"
+        return [("User prefers dark mode", 1)]
+
     agreement = feedback_groundtruth.GroundTruthAgreement(
-        ground_truth=_callable_ground_truth,
+        ground_truth=one_argument_ground_truth,
         provider=dummy_provider.DummyProvider(),
         conversation_id="dark",
     )
@@ -105,9 +114,20 @@ def test_callable_ground_truth_uses_instance_conversation_id():
     assert (
         agreement.recall_at_k("preferences?", ["User prefers dark mode"]) == 1.0
     )
+
+
+def test_callable_ground_truth_accepts_extra_keyword_arguments():
+    def ground_truth_with_kwargs(query, conversation_id=None, **kwargs):
+        return _callable_ground_truth(query, conversation_id=conversation_id)
+
+    agreement = feedback_groundtruth.GroundTruthAgreement(
+        ground_truth=ground_truth_with_kwargs,
+        provider=dummy_provider.DummyProvider(),
+    )
+
     assert (
         agreement.recall_at_k(
-            "preferences?", ["User prefers dark mode"], conversation_id="light"
+            "preferences?", ["User prefers dark mode"], conversation_id="dark"
         )
-        == 0.0
+        == 1.0
     )

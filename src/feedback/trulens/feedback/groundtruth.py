@@ -119,7 +119,7 @@ class GroundTruthAgreement(
     ground_truth_imp: Callable | None = pydantic.Field(None, exclude=True)
 
     conversation_id: str | None = None
-    """Optional default conversation ID for memory recall and IR metrics."""
+    """Optional conversation ID for memory recall."""
 
     model_config: ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(
         arbitrary_types_allowed=True
@@ -201,12 +201,13 @@ class GroundTruthAgreement(
                 DB serialization.
 
             conversation_id: Optional conversation ID to scope ground truth
-                lookups. IR metrics use this as a default when no ID is passed
-                to the metric; a per-call ID takes precedence. Memory recall
-                uses this ID to select the matching ground truth entry.
-                Ground truth persisted with add_ground_truth_to_dataset does
-                not retain conversation_id, so conversation-scoped metrics
-                require an in-memory list or callable with conversation IDs.
+                lookups for memory recall. IR metrics accept a separate
+                per-call conversation_id; this instance value does not scope
+                them. Ground truth persisted with add_ground_truth_to_dataset
+                does not retain conversation_id, so conversation-scoped IR
+                metrics require an in-memory list with IDs or a callable.
+                When scoping a callable, it must accept conversation_id as a
+                keyword argument, or a TypeError will be raised.
 
         """
         if provider is None:
@@ -281,13 +282,10 @@ class GroundTruthAgreement(
     ) -> list[tuple[str, float]] | None:
         """Look up golden chunks, optionally scoped to one conversation.
 
-        A per-call ID takes precedence over the instance's default ID.
         A callable ground truth receives ``conversation_id`` as a keyword when
-        supplied; existing one-argument callables keep their original call.
+        supplied and must accept that keyword. Existing one-argument callables
+        keep their original call when no ID is supplied.
         """
-        if conversation_id is None:
-            conversation_id = self.conversation_id
-
         if self.ground_truth_imp is not None:
             if conversation_id is None:
                 return self.ground_truth_imp(prompt)
@@ -401,8 +399,8 @@ class GroundTruthAgreement(
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute NDCG. If None, compute for all retrieved chunks.
             conversation_id (Optional[str]): Score only ground truth from
-                this conversation. If None, use the instance
-                conversation_id, or all matching rows when no ID is set.
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed NDCG@k score.
@@ -506,8 +504,8 @@ class GroundTruthAgreement(
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute Precision. If None, compute for all retrieved chunks.
             conversation_id (Optional[str]): Score only ground truth from
-                this conversation. If None, use the instance
-                conversation_id, or all matching rows when no ID is set.
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Precision@k score.
@@ -578,8 +576,8 @@ class GroundTruthAgreement(
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute Recall. If None, compute for all retrieved chunks.
             conversation_id (Optional[str]): Score only ground truth from
-                this conversation. If None, use the instance
-                conversation_id, or all matching rows when no ID is set.
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Recall@k score.
@@ -649,8 +647,8 @@ class GroundTruthAgreement(
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             relevance_scores: Optional relevance score for each retrieved chunk.
             conversation_id (Optional[str]): Score only ground truth from
-                this conversation. If None, use the instance
-                conversation_id, or all matching rows when no ID is set.
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed MRR score.
@@ -710,8 +708,8 @@ class GroundTruthAgreement(
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             k (Optional[int]): Rank position up to which to compute Hit Rate. If None, compute for all retrieved chunks.
             conversation_id (Optional[str]): Score only ground truth from
-                this conversation. If None, use the instance
-                conversation_id, or all matching rows when no ID is set.
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Hit Rate@k score.
