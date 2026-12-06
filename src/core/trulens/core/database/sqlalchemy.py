@@ -1283,7 +1283,9 @@ class SQLAlchemyDB(core_db.DB):
             app_versions=app_versions,
         )
         latency_expr = self._latency_expr()
-        recent_cutoff = datetime.utcnow() - timedelta(days=7)
+        recent_cutoff = datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ) - timedelta(days=7)
 
         base_stmt = (
             sa
