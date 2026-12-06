@@ -2,13 +2,10 @@
 """Unit tests for Bedrock streaming cost tracking and Nova token usage."""
 
 import json
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 
+import pytest
 from trulens.core.feedback.endpoint import Endpoint
-from trulens.providers.bedrock.endpoint import (
-    BedrockCallback,
-    BedrockEndpoint,
-)
 
 
 class _DummyEventStream:
@@ -30,7 +27,7 @@ class _DummyStreamingBedrockClient:
 
     def __init__(self, events: List[Dict[str, Any]]) -> None:
         self._events = events
-        self.last_stream: _DummyEventStream | None = None
+        self.last_stream: Optional[_DummyEventStream] = None
 
     def invoke_model(self, **kwargs: Any) -> Dict[str, Any]:
         return {"ResponseMetadata": {"HTTPStatusCode": 200, "HTTPHeaders": {}}}
@@ -65,7 +62,10 @@ def _others_off() -> Dict[str, bool]:
     }
 
 
+@pytest.mark.optional
 def test_claude_stream_yields_all_chunks_and_tracks_tokens() -> None:
+    from trulens.providers.bedrock.endpoint import BedrockEndpoint
+
     events = [
         _chunk({"type": "content_block_delta", "delta": {"text": "O"}}),
         _chunk({"type": "content_block_delta", "delta": {"text": "K."}}),
@@ -103,7 +103,10 @@ def test_claude_stream_yields_all_chunks_and_tracks_tokens() -> None:
     assert cost.n_tokens == 16
 
 
+@pytest.mark.optional
 def test_nova_stream_yields_all_chunks_and_tracks_metadata_usage() -> None:
+    from trulens.providers.bedrock.endpoint import BedrockEndpoint
+
     events = [
         _chunk({"contentBlockDelta": {"delta": {"text": "OK"}}}),
         _chunk({
@@ -144,7 +147,11 @@ def test_nova_stream_yields_all_chunks_and_tracks_metadata_usage() -> None:
     assert cost.n_tokens == 12
 
 
+@pytest.mark.optional
 def test_metadata_usage_only_without_invocation_metrics() -> None:
+    from trulens.providers.bedrock.endpoint import BedrockCallback
+    from trulens.providers.bedrock.endpoint import BedrockEndpoint
+
     ep = BedrockEndpoint(
         region_name="us-east-1", client=_DummyStreamingBedrockClient([])
     )
@@ -157,7 +164,10 @@ def test_metadata_usage_only_without_invocation_metrics() -> None:
     assert cb.cost.n_tokens == 20
 
 
+@pytest.mark.optional
 def test_nested_track_all_costs_tally_does_not_double_count() -> None:
+    from trulens.providers.bedrock.endpoint import BedrockEndpoint
+
     events = [
         _chunk({
             "amazon-bedrock-invocationMetrics": {

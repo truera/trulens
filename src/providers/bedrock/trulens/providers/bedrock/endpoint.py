@@ -92,7 +92,9 @@ class BedrockCallback(core_endpoint.EndpointCallback):
             return
 
         input_tokens = (
-            metrics.get("inputTokenCount") if isinstance(metrics, dict) else None
+            metrics.get("inputTokenCount")
+            if isinstance(metrics, dict)
+            else None
         )
         output_tokens = (
             metrics.get("outputTokenCount")
@@ -281,7 +283,10 @@ class BedrockEndpoint(core_endpoint.Endpoint):
                 callbacks: List[core_endpoint.EndpointCallback] = [
                     self.global_callback
                 ]
-                if callback is not None and callback is not self.global_callback:
+                if (
+                    callback is not None
+                    and callback is not self.global_callback
+                ):
                     callbacks.append(callback)
 
                 if isinstance(body, _BedrockStreamWrapper):
