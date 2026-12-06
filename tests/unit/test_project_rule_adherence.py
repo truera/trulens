@@ -89,11 +89,11 @@ def test_project_rule_adherence_scores_only_decided_rules() -> None:
     assert reason["rules"][0]["determination"] == "judge"
 
 
-def test_project_rule_adherence_merges_deterministic_checks_after_judging() -> None:
+def test_project_rule_adherence_merges_deterministic_checks_after_judging() -> (
+    None
+):
     deterministic_rule = "Run required command containing 'ruff check'."
-    response = output_schemas.ProjectRuleAdherenceResponse(
-        evaluations=[]
-    )
+    response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
     provider = _provider_with_response(response)
     trace = json.dumps({
         "spans": [
