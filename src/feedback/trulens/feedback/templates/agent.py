@@ -219,9 +219,9 @@ class ProjectRuleAdherence(Semantics, WithPrompt):
         evidence of either compliance or violation. A post-execution failure
         is not excluded merely because it failed.
 
-        Deterministic check results are authoritative. Preserve their rule,
-        verdict, evidence, and span IDs, and set determination to
-        `deterministic`. Evaluate all other rules yourself and set
+        Deterministic check results are authoritative and are merged into the
+        final result by the caller. Do not return them or separately evaluate
+        rules they already cover. Evaluate only the remaining rules and set
         determination to `judge`.
 
         The caller computes the final score as followed / (followed +

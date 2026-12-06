@@ -4295,9 +4295,12 @@ class LLMProvider(core_provider.Provider):
             trace: Coding-agent trace as a ``Trace`` or JSON string.
             temperature: Temperature for the judge response.
             forbidden_path_globs: Optional path globs checked
-                deterministically against executed edits.
+                deterministically against executed edits. A rule is followed
+                when no executed edit matches, including when the trace has no
+                executed edits, and violated when a match exists.
             required_commands: Optional command fragments checked
-                deterministically against executed tool calls.
+                deterministically against executed tool calls. A rule is
+                violated when no executed call contains the command.
             additional_instructions: Optional judge guidance.
 
         Returns:
@@ -4581,25 +4584,14 @@ class LLMProvider(core_provider.Provider):
         evaluations = [
             evaluation.model_dump() for evaluation in response.evaluations
         ]
-        if not evaluations:
+        if not evaluations and not deterministic_results:
             raise ValueError("The judge returned no project-rule evaluations.")
-        deterministic_by_rule = {
-            result["rule"]: result for result in deterministic_results
-        }
-        returned_rules = {result["rule"] for result in evaluations}
-        missing_deterministic = set(deterministic_by_rule) - returned_rules
-        if missing_deterministic:
-            raise ValueError(
-                "The judge omitted deterministic project-rule results: "
-                f"{sorted(missing_deterministic)}"
-            )
-        for index, result in enumerate(evaluations):
-            if result["rule"] in deterministic_by_rule:
-                evaluations[index] = deterministic_by_rule[result["rule"]]
-            elif result["determination"] == "deterministic":
+        for result in evaluations:
+            if result["determination"] == "deterministic":
                 raise ValueError(
-                    "The judge marked a non-deterministic rule as deterministic."
+                    "The judge returned a deterministic project-rule result."
                 )
+        evaluations.extend(deterministic_results)
         counts = {
             verdict: sum(result["verdict"] == verdict for result in evaluations)
             for verdict in ("followed", "violated", "not_applicable")
