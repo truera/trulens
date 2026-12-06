@@ -400,6 +400,11 @@ def judge_agreement(
     this function returns 1.0, since the raters did agree on every
     item. That convention applies only to that case.
 
+    Float labels are categories, not scores: values are compared
+    exactly, with no thresholding, as scikit-learn's
+    cohen_kappa_score does. A caller with continuous scores should
+    threshold them into categories before calling.
+
     Example:
         ```python
         from trulens.feedback.deterministic import judge_agreement

@@ -244,6 +244,19 @@ class TestJudgeAgreement:
         assert meta["observed_agreement"] == 0.0
         assert meta["expected_agreement"] == 0.0
 
+    def test_float_labels_are_exact_categories(self):
+        # Float labels are categories, not scores: 0.9 and 1.0 are
+        # different categories, so no agreement is counted here even
+        # though the values are close, and a three point scale keeps
+        # all three categories when the raters agree on every item.
+        kappa, meta = judge_agreement([0.9, 0.2], [1.0, 0.0])
+        assert kappa == 0.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["categories"] == [0.9, 0.2, 1.0, 0.0]
+        kappa, meta = judge_agreement([0.0, 0.5, 1.0], [0.0, 0.5, 1.0])
+        assert kappa == 1.0
+        assert meta["categories"] == [0.0, 0.5, 1.0]
+
     def test_mismatched_lengths_raise(self):
         with pytest.raises(ValueError, match="same length"):
             judge_agreement([1, 0, 1], [1, 0])
