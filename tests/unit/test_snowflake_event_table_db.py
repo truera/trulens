@@ -189,6 +189,7 @@ class TestSnowflakeEventTableDBGetRecords(unittest.TestCase):
         self.assertEqual(self._record_ids(limit=2), ["r2", "r3"])
         self.assertEqual(self._record_ids(offset=1, limit=1), ["r2"])
         self.assertEqual(self._record_ids(offset=2), ["r1"])
+        self.assertEqual(self._record_ids(offset=2, limit=5), ["r1"])
         self.assertEqual(self._record_ids(offset=3, limit=1), [])
 
     def test_offset_and_limit_slice_requested_record_ids(self):

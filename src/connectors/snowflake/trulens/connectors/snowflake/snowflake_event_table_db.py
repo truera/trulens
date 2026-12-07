@@ -176,6 +176,7 @@ class SnowflakeEventTableDB(core_db.DB):
                 record_id
                 and span_type == SpanAttributes.SpanType.RECORD_ROOT.value
             ):
+                # Earliest root start per record, used as its ordering timestamp.
                 root_starts[record_id] = min(
                     event.start_timestamp,
                     root_starts.get(record_id, event.start_timestamp),
