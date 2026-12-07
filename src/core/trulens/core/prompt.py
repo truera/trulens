@@ -261,7 +261,8 @@ def resolve_prompt(
         A [ResolvedPrompt][trulens.core.schema.prompt.ResolvedPrompt].
 
     Raises:
-        ValueError: If the prompt, label, or version does not exist.
+        ValueError: If the prompt, label, or version does not exist, or the
+            version belongs to a different prompt.
     """
 
     resolved_prompt = as_prompt(db, prompt)
@@ -295,6 +296,11 @@ def resolve_prompt(
     version = db.get_prompt_version(version_id)
     if version is None:
         raise ValueError(f"No prompt version with id {version_id!r} exists.")
+    if version.prompt_id != resolved_prompt.prompt_id:
+        raise ValueError(
+            f"Version {version_id!r} does not belong to prompt "
+            f"{resolved_prompt.slug!r}."
+        )
 
     return prompt_schema.ResolvedPrompt(
         prompt=resolved_prompt,

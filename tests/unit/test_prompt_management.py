@@ -504,6 +504,24 @@ class TestPromptPersistence(unittest.TestCase):
                 self.prompt, "production", other_version
             )
 
+    def test_exact_lookup_must_name_a_version_of_the_same_prompt(self):
+        self._version("Answer.")
+        other = self.session.create_prompt(slug="other", prompt_type="text")
+        other_version = self.session.create_prompt_version(
+            prompt=other, text="hello"
+        )
+
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self.session.get_prompt(
+                self.prompt, version_id=other_version.version_id
+            )
+        self.assertEqual(
+            self.session.get_prompt(
+                other, version_id=other_version.version_id
+            ).version_id,
+            other_version.version_id,
+        )
+
     def test_prompt_definitions_hold_no_credentials_or_user_values(self):
         version = self._version("Answer.", model_defaults={"temperature": 0.2})
         resolved = self.session.get_prompt(
