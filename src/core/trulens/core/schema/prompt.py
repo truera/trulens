@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 from enum import Enum
+import json
 import logging
 import re
 from typing import Any, Dict, Hashable, List, Optional, Sequence, Union
@@ -351,19 +352,33 @@ class PromptVersion(serial_utils.SerialModel, Hashable):
         kwargs["content_hash"] = content_hash
 
         if version_id is None:
+            identity: Dict[str, Any] = {
+                "prompt_id": prompt_id,
+                "prompt_type": prompt_type.value,
+                "content": strings,
+                "roles": [message.role.value for message in parsed_messages]
+                if parsed_messages
+                else None,
+                "variables": declared,
+                "model_defaults": kwargs.get("model_defaults") or {},
+                "response_format": kwargs.get("response_format"),
+            }
+            if parsed_messages:
+                # The hash ignores list order, and `strings` drops block values
+                # that are not strings, such as an image URL. Hash the messages
+                # as one ordered JSON string so that reordered messages or
+                # blocks, and changed nested values, make a new version.
+                identity["messages"] = json.dumps(
+                    [
+                        {"role": message.role.value, "content": message.content}
+                        for message in parsed_messages
+                    ],
+                    default=str,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
             version_id = json_utils.obj_id_of_obj(
-                {
-                    "prompt_id": prompt_id,
-                    "prompt_type": prompt_type.value,
-                    "content": strings,
-                    "roles": [message.role.value for message in parsed_messages]
-                    if parsed_messages
-                    else None,
-                    "variables": declared,
-                    "model_defaults": kwargs.get("model_defaults") or {},
-                    "response_format": kwargs.get("response_format"),
-                },
-                prefix="prompt_version",
+                identity, prefix="prompt_version"
             )
 
         super().__init__(version_id=version_id, **kwargs)
