@@ -206,7 +206,12 @@ class TestOpenAICallbackCostAccumulation(unittest.TestCase):
                 )
 
     def test_stream_closes_generation_on_any_finish_reason(self):
-        """A stream that stops for a reason other than "stop" still counts."""
+        """A stream that stops for a reason other than "stop" still counts.
+
+        Non-stop finish reasons (length, tool_calls, content_filter) previously
+        left the generation open, leaking chunks into the next generation and
+        undercounting requests.
+        """
         from openai.types.chat import ChatCompletionChunk
 
         for finish_reason in ("stop", "length", "tool_calls", "content_filter"):
