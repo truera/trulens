@@ -86,20 +86,25 @@ class VariableError(ValueError):
     """Raised when render values do not match the declared variables."""
 
 
-def _content_strings(content: Union[str, Sequence[Any]]) -> List[str]:
-    """Collect every string that interpolation should look at."""
+def _content_strings(content: Any) -> List[str]:
+    """Collect every string that interpolation should look at.
+
+    Strings nested in a block, such as the `url` of an
+    `{"type": "image_url", "image_url": {"url": ...}}` block, are included.
+    """
 
     if isinstance(content, str):
         return [content]
 
+    if isinstance(content, dict):
+        content = list(content.values())
+
     strings = []
-    for block in content:
-        if isinstance(block, str):
-            strings.append(block)
-        elif isinstance(block, dict):
-            for value in block.values():
-                if isinstance(value, str):
-                    strings.append(value)
+    for value in content:
+        if isinstance(value, str):
+            strings.append(value)
+        elif isinstance(value, (dict, list, tuple)):
+            strings.extend(_content_strings(value))
     return strings
 
 
@@ -146,21 +151,19 @@ def _interpolate(text: str, values: Dict[str, Any]) -> str:
     return VARIABLE_PATTERN.sub(lambda m: str(values[m.group(1)]), text)
 
 
-def _interpolate_content(
-    content: Union[str, List[Dict[str, Any]]], values: Dict[str, Any]
-) -> Union[str, List[Dict[str, Any]]]:
+def _interpolate_content(content: Any, values: Dict[str, Any]) -> Any:
+    """Interpolate every string in `content`, including nested block values."""
+
     if isinstance(content, str):
         return _interpolate(content, values)
-
-    blocks = []
-    for block in content:
-        blocks.append({
-            key: _interpolate(value, values)
-            if isinstance(value, str)
-            else value
-            for key, value in block.items()
-        })
-    return blocks
+    if isinstance(content, dict):
+        return {
+            key: _interpolate_content(value, values)
+            for key, value in content.items()
+        }
+    if isinstance(content, (list, tuple)):
+        return [_interpolate_content(value, values) for value in content]
+    return content
 
 
 class Prompt(serial_utils.SerialModel, Hashable):
