@@ -138,6 +138,47 @@ def test_capture_policy_redacts_and_bounds_content():
     assert "[TRUNCATED]" in serialized
 
 
+def test_capture_policy_truncates_long_prompt_as_plain_text():
+    prompt = "line one\nline two\n" * 40
+    event = parsers.parse_claude(_claude("UserPromptSubmit", prompt=prompt))
+
+    captured = privacy.CapturePolicy(
+        capture_content=True, max_field_bytes=256
+    ).apply(event)
+
+    assert captured.prompt == prompt[:256] + "...[TRUNCATED]"
+
+
+def test_capture_policy_bounds_non_ascii_prompt_by_utf8_bytes():
+    prompt = "你好" * 100
+    event = parsers.parse_claude(_claude("UserPromptSubmit", prompt=prompt))
+
+    captured = privacy.CapturePolicy(
+        capture_content=True, max_field_bytes=256
+    ).apply(event)
+
+    # 256 bytes hold 85 three-byte characters; the cut never splits one.
+    assert captured.prompt == prompt[:85] + "...[TRUNCATED]"
+
+
+def test_capture_policy_keeps_non_ascii_tool_payload_readable():
+    event = parsers.parse_claude(
+        _claude(
+            "PostToolUse",
+            tool_name="MCP:example",
+            tool_input={"query": "café " * 100},
+        )
+    )
+
+    captured = privacy.CapturePolicy(
+        capture_tool_payloads=True, max_field_bytes=256
+    ).apply(event)
+
+    assert captured.tool_input.startswith('{"query":"café café')
+    assert "\\u00e9" not in captured.tool_input
+    assert captured.tool_input.endswith("...[TRUNCATED]")
+
+
 def test_capture_policy_hides_error_content_by_default():
     event = parsers.parse_claude(
         _claude("PostToolUseFailure", error="token=secret")
