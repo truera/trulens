@@ -191,7 +191,9 @@ def create_prompt_version(
     if cache is not None:
         cache.invalidate(resolved_prompt.prompt_id, prompt_schema.LATEST_LABEL)
 
-    return version
+    # When the content already exists, the stored version keeps its own
+    # parent, note, author, and creation time.
+    return db.get_prompt_version(version.version_id) or version
 
 
 def set_prompt_label(
