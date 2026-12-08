@@ -227,7 +227,7 @@ def _render_advanced_filters(
             metric_cols[col] for col in query_col.columns if col in metric_cols
         ]
 
-        operator = st_cols[2].selectbox(
+        op = st_cols[2].selectbox(
             "Operator",
             [">", "<", "==", "!=", ">=", "<="],
             label_visibility="collapsed",
@@ -266,7 +266,7 @@ def _render_advanced_filters(
             )
             value = None
 
-        return app1, app2, value, operator, feedback_col
+        return app1, app2, value, op, feedback_col
 
     with (
         st.expander(
@@ -304,12 +304,12 @@ def _render_advanced_filters(
                 # TODO: test this
                 continue
 
-            app1, app2, value, operator, feedback_col = clause_fields
+            app1, app2, value, op, feedback_col = clause_fields
             filters.append({
                 "app1": app1,
                 "app2": app2,
                 "value": value,
-                "operator": operator,
+                "operator": op,
                 "feedback_col": feedback_col,
             })
 
@@ -342,14 +342,14 @@ def _render_advanced_filters(
                 app1 = filter_dict["app1"]
                 app2 = filter_dict["app2"]
                 value = filter_dict["value"]
-                operator = filter_dict["operator"]
+                op = filter_dict["operator"]
                 feedback_col = filter_dict["feedback_col"]
 
                 out = out[
                     _filter_mask(
                         out,
                         feedback_col,
-                        operator,
+                        op,
                         app1,
                         app2=app2,
                         value=value,
