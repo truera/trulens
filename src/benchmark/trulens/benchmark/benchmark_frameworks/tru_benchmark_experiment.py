@@ -88,11 +88,16 @@ class TruBenchmarkExperiment:
             # argument names to `Selector` objects. The feedback implementation
             # function is `lambda x: x`, so the dictionary has one key, `'x'`.
             # The value for this key is a selector that points to the return
-            # value of `run_score_generation_on_single_row`.
+            # value of `__call__`: every score of the run, in ground-truth row
+            # order. With `collect_list=False` the scores are passed to the
+            # aggregation function as one list. Selecting the spans of
+            # `run_score_generation_on_single_row` instead gives one input per
+            # row, so the aggregation function is never called.
             on_selector = {
                 "x": OTelSelector(
-                    function_name="TruBenchmarkExperiment.run_score_generation_on_single_row",
+                    function_name="TruBenchmarkExperiment.__call__",
                     function_attribute="return",
+                    collect_list=False,
                 )
             }
         else:
