@@ -529,6 +529,7 @@ def _render_shared_records(
     for feedback_col_name in feedback_cols:
         diff_col_name = f"{feedback_col_name} {col_suffix}"
         diff_cols.append(diff_col_name)
+        # Two apps can share a version string; dict.fromkeys de-dupes so the column set matches main.
         version_cols = list(
             dict.fromkeys(
                 _metric_version_col(feedback_col_name, version)
