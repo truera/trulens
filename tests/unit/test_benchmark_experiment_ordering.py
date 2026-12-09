@@ -16,6 +16,9 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import as_completed
+import math
+import threading
+import time
 
 import pandas as pd
 import pytest
@@ -72,3 +75,158 @@ def test_scores_follow_ground_truth_row_order(name: str, frame: pd.DataFrame):
     """
     expected = list(frame["query"])
     assert _reassemble(frame) == expected, name
+
+
+def _experiment(feedback_fn):
+    from trulens.benchmark.benchmark_frameworks import (
+        tru_benchmark_experiment as benchmark_experiment,
+    )
+
+    return benchmark_experiment.TruBenchmarkExperiment(
+        feedback_fn=feedback_fn,
+        agg_funcs=[],
+        benchmark_params=benchmark_experiment.BenchmarkParams(),
+    )
+
+
+class _ReverseFinish:
+    """Makes the judge calls for c0, c1, c2 finish in the order c2, c1, c0.
+
+    Each chunk waits until the next chunk's call is over, then waits a little
+    longer so that call has returned. The timeout keeps a broken run from
+    hanging the suite; `assert_waits_completed` then fails the test if any
+    wait timed out, so a slow scheduler cannot pass on the wrong order.
+    """
+
+    NEXT = {"c0": "c1", "c1": "c2"}
+
+    def __init__(self):
+        self.done = {text: threading.Event() for text in CHUNK_SCORE}
+        self.waits: dict = {}
+
+    def wait_turn(self, context: str) -> None:
+        if context in self.NEXT:
+            self.waits[context] = self.done[self.NEXT[context]].wait(timeout=5)
+            time.sleep(0.05)
+
+    def finished(self, context: str) -> None:
+        self.done[context].set()
+
+    def assert_waits_completed(self) -> None:
+        # Checked in the test thread: an assert inside the judge would be
+        # caught by the experiment and scored as nan.
+        assert self.waits == {"c0": True, "c1": True}, self.waits
+
+
+CHUNK_SCORE = {"c0": 1.0, "c1": 0.0, "c2": 0.5}
+CHUNK_CONF = {"c0": 0.9, "c1": 0.8, "c2": 0.7}
+
+
+def _chunks_frame() -> pd.DataFrame:
+    return pd.DataFrame([
+        {
+            "query": "q",
+            "expected_chunks": [{"text": text} for text in CHUNK_SCORE],
+        }
+    ])
+
+
+@pytest.mark.optional
+def test_chunk_scores_follow_chunk_order():
+    """A row's chunk scores line up with its expected_chunks, not with
+    whichever judge call finished first."""
+
+    order = _ReverseFinish()
+
+    def judge(query, context, params):
+        order.wait_turn(context)
+        try:
+            return CHUNK_SCORE[context]
+        finally:
+            order.finished(context)
+
+    scores = _experiment(judge)(_chunks_frame())
+    order.assert_waits_completed()
+    assert scores == [1.0, 0.0, 0.5]
+
+
+@pytest.mark.optional
+def test_chunk_confidences_follow_chunk_order():
+    order = _ReverseFinish()
+
+    def judge(query, context, params):
+        order.wait_turn(context)
+        try:
+            return CHUNK_SCORE[context], {
+                "confidence_score": CHUNK_CONF[context]
+            }
+        finally:
+            order.finished(context)
+
+    scores, meta_scores = _experiment(judge)(_chunks_frame())
+    order.assert_waits_completed()
+    assert scores == [1.0, 0.0, 0.5]
+    assert meta_scores == [0.9, 0.8, 0.7]
+
+
+@pytest.mark.optional
+def test_failed_row_keeps_confidences_aligned():
+    """A row whose judge raises scores nan and gets a nan confidence, so the
+    confidences of later rows stay on their own rows."""
+    conf = {"r0": 0.1, "r1": 0.2, "r2": 0.3, "r3": 0.4}
+
+    def judge(query, response, params):
+        if response == "r1":
+            raise RuntimeError("judge reply could not be parsed")
+        return 1.0, {"confidence_score": conf[response]}
+
+    frame = pd.DataFrame([
+        {"query": f"q{i}", "expected_response": f"r{i}"} for i in range(4)
+    ])
+    scores, meta_scores = _experiment(judge)(frame)
+
+    assert len(scores) == len(meta_scores) == 4
+    assert math.isnan(scores[1]) and math.isnan(meta_scores[1])
+    assert [meta_scores[i] for i in (0, 2, 3)] == [0.1, 0.3, 0.4]
+
+
+@pytest.mark.optional
+def test_failed_chunk_keeps_confidences_aligned():
+    order = _ReverseFinish()
+
+    def judge(query, context, params):
+        order.wait_turn(context)
+        try:
+            if context == "c1":
+                raise RuntimeError("judge reply could not be parsed")
+            return CHUNK_SCORE[context], {
+                "confidence_score": CHUNK_CONF[context]
+            }
+        finally:
+            order.finished(context)
+
+    scores, meta_scores = _experiment(judge)(_chunks_frame())
+    order.assert_waits_completed()
+
+    assert len(scores) == len(meta_scores) == 3
+    assert [scores[0], scores[2]] == [1.0, 0.5]
+    assert [meta_scores[0], meta_scores[2]] == [0.9, 0.7]
+    assert math.isnan(scores[1]) and math.isnan(meta_scores[1])
+
+
+@pytest.mark.optional
+def test_scores_without_confidence_are_returned_alone():
+    """Without any confidence the result is still a plain list of scores."""
+
+    def judge(query, response, params):
+        if response == "r1":
+            raise RuntimeError("judge reply could not be parsed")
+        return 0.5
+
+    frame = pd.DataFrame([
+        {"query": f"q{i}", "expected_response": f"r{i}"} for i in range(3)
+    ])
+    scores = _experiment(judge)(frame)
+
+    assert isinstance(scores, list) and len(scores) == 3
+    assert scores[0] == scores[2] == 0.5 and math.isnan(scores[1])
