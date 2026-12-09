@@ -398,11 +398,12 @@ def judge_agreement(
     exactly -1.0 is the same number TruLens uses for
     UNPARSABLE_SCORE, the sentinel stored when a judge produces
     nothing parseable. Wrapped in a Metric, a record of perfect
-    disagreement is therefore read as a judge failure and left out
-    of record scores, aggregates, the leaderboard, run comparisons,
-    and guardrails. The raw value stays in the returned meta under
-    cohens_kappa. The return value is left as Cohen's kappa,
-    matching scikit-learn, rather than rescaled into [0.0, 1.0].
+    disagreement is therefore read as a judge failure: it is left
+    out of record scores, aggregates, the leaderboard, run
+    comparisons, and batch aggregation, and guardrails reject it.
+    The raw value stays in the returned meta under cohens_kappa.
+    The return value is left as Cohen's kappa, matching
+    scikit-learn, rather than rescaled into [0.0, 1.0].
     When both sequences are constant on the
     same single category, the agreement expected by chance is 1.0
     and kappa is formally undefined (scikit-learn returns NaN there);
