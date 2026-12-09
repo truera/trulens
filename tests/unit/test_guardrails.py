@@ -32,6 +32,19 @@ class DummyProvider(Provider):
         """
         return 0.8
 
+    def dummy_feedback_allows(self, query: str) -> float:
+        """
+        A dummy function to return 0.8 for the query "allowed", else 0.2
+        """
+        return 0.8 if query == "allowed" else 0.2
+
+    def dummy_context_relevance_allows(self, query: str, context: str) -> float:
+        """
+        A dummy context relevance to return 0.8 for the query "allowed",
+        else 0.2
+        """
+        return 0.8 if query == "allowed" else 0.2
+
 
 dummy_provider = DummyProvider()
 
@@ -44,6 +57,12 @@ f_dummy_context_relevance_low = Metric(
 )
 f_dummy_context_relevance_high = Metric(
     implementation=dummy_provider.dummy_context_relevance_high
+)
+f_dummy_feedback_allows = Metric(
+    implementation=dummy_provider.dummy_feedback_allows
+)
+f_dummy_context_relevance_allows = Metric(
+    implementation=dummy_provider.dummy_context_relevance_allows
 )
 
 
@@ -89,6 +108,22 @@ class TestGuardrailDecorators(unittest.TestCase):
 
         result = generate_completion("example query", [])
         self.assertEqual(result, "Completion")
+
+    def test_block_input_scores_default_prompt(self):
+        @block_input(f_dummy_feedback_allows, 0.5, "query")
+        def generate_completion(query: str = "allowed") -> str:
+            return "Completion"
+
+        self.assertEqual(generate_completion(), "Completion")
+        self.assertEqual(generate_completion("blocked"), None)
+
+    def test_context_filter_scores_default_prompt(self):
+        @context_filter(f_dummy_context_relevance_allows, 0.5, "query")
+        def retrieve(query: str = "allowed") -> list:
+            return ["context1", "context2"]
+
+        self.assertEqual(retrieve(), ["context1", "context2"])
+        self.assertEqual(retrieve("blocked"), [])
 
     def test_block_output(self):
         threshold = 0.5
