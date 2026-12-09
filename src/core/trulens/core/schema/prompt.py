@@ -375,6 +375,7 @@ class PromptVersion(serial_utils.SerialModel, Hashable):
                     ],
                     default=str,
                     ensure_ascii=False,
+                    indent=None,
                     sort_keys=True,
                 )
             version_id = json_utils.obj_id_of_obj(
