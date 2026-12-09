@@ -398,6 +398,29 @@ class TestPromptPersistence(unittest.TestCase):
         self.assertEqual(first.version_id, second.version_id)
         self.assertEqual(len(self.session.get_prompt_versions(self.prompt)), 1)
 
+    def test_creating_existing_content_returns_the_stored_version(self):
+        first = self._version(
+            "Answer.", change_note="Baseline", created_by="alice"
+        )
+        self._version("Answer. Cite the policy.")
+
+        again = self._version("Answer.", change_note="Retry", created_by="bob")
+
+        stored = self.session.connector.db.get_prompt_version(first.version_id)
+        self.assertEqual(again, stored)
+        self.assertEqual(again.change_note, "Baseline")
+        self.assertEqual(again.created_by, "alice")
+        self.assertIsNone(again.parent_version_id)
+        self.assertEqual(again.created_at, first.created_at)
+
+    def test_recreating_latest_does_not_return_itself_as_parent(self):
+        first = self._version("Answer.")
+
+        again = self._version("Answer.")
+
+        self.assertEqual(again.version_id, first.version_id)
+        self.assertNotEqual(again.parent_version_id, again.version_id)
+
     def test_creating_a_version_moves_latest_and_sets_parent(self):
         first = self._version("Answer.")
         second = self._version("Answer. Cite the policy.")
