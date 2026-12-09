@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from trulens.core.utils import json as json_utils
 from trulens.core.utils import keys as key_utils
@@ -50,3 +52,24 @@ def test_jsonify_redacts_lowercase_password():
         "user": "my_user",
         "password": key_utils.REDACTED_VALUE,
     }
+
+
+def test_check_or_set_keys_raises_for_a_missing_key(tmp_path, monkeypatch):
+    # No .env above tmp_path and an empty env var: the key is set nowhere.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TRULENS_TEST_MISSING_KEY", "")
+
+    with pytest.raises(key_utils.MissingKeyError) as excinfo:
+        key_utils.check_or_set_keys(TRULENS_TEST_MISSING_KEY="to fill in")
+
+    assert excinfo.value.missing_keys == ["TRULENS_TEST_MISSING_KEY"]
+    assert os.environ["TRULENS_TEST_MISSING_KEY"] == ""
+
+
+def test_check_or_set_keys_sets_an_explicit_key(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TRULENS_TEST_EXPLICIT_KEY", "")
+
+    key_utils.check_or_set_keys(TRULENS_TEST_EXPLICIT_KEY="test-value")
+
+    assert os.environ["TRULENS_TEST_EXPLICIT_KEY"] == "test-value"
