@@ -297,9 +297,11 @@ def resolve_prompt(
     if version is None:
         raise ValueError(f"No prompt version with id {version_id!r} exists.")
     if version.prompt_id != resolved_prompt.prompt_id:
+        owner = db.get_prompt(prompt_id=version.prompt_id)
+        owner_name = owner.slug if owner is not None else version.prompt_id
         raise ValueError(
             f"Version {version_id!r} does not belong to prompt "
-            f"{resolved_prompt.slug!r}."
+            f"{resolved_prompt.slug!r}; it belongs to {owner_name!r}."
         )
 
     return prompt_schema.ResolvedPrompt(

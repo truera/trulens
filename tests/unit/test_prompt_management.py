@@ -511,7 +511,11 @@ class TestPromptPersistence(unittest.TestCase):
             prompt=other, text="hello"
         )
 
-        with self.assertRaisesRegex(ValueError, "does not belong"):
+        with self.assertRaisesRegex(
+            ValueError,
+            "does not belong to prompt 'support-assistant'; "
+            "it belongs to 'other'",
+        ):
             self.session.get_prompt(
                 self.prompt, version_id=other_version.version_id
             )
