@@ -55,8 +55,8 @@ def _normalize_events_df(events: pd.DataFrame) -> pd.DataFrame:
         for idx, trace in enumerate(events["trace"].tolist()):
             if isinstance(trace, dict):
                 parent_id = trace.get("parent_id")
-                if not parent_id and has_record:
-                    record = records[idx]
+                if not parent_id:
+                    record = records[idx] if has_record else None
                     fallback_parent = (
                         record.get("parent_span_id")
                         if isinstance(record, dict)
@@ -64,10 +64,8 @@ def _normalize_events_df(events: pd.DataFrame) -> pd.DataFrame:
                     )
                     if fallback_parent:
                         trace = {**trace, "parent_id": fallback_parent}
-                    elif "parent_id" not in trace:
+                    else:
                         trace = {**trace, "parent_id": None}
-                elif "parent_id" not in trace:
-                    trace = {**trace, "parent_id": None}
             normalized_traces.append(trace)
         events["trace"] = normalized_traces
     return events
@@ -411,6 +409,11 @@ class Evaluator:
                         # records for explicit backfill.
                         self._sampled_out_record_ids.add(record_id)
                         continue
+                elif controller is not None and already_evaluated:
+                    logger.debug(
+                        "Skipping sampling for record_id=%s: already evaluated",
+                        record_id,
+                    )
 
                 # Set the ingest flag so record_cost() in computer.py
                 # only charges the budget on the ingest path.  A batch

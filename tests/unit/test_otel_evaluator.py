@@ -345,7 +345,16 @@ class TestOtelEvaluator(OtelTestCase):
                 },
             }
         ])
-        evaluator._compute_feedbacks(in_evaluator_thread=True)
+        with self.assertLogs(
+            "trulens.core.utils.evaluator", level="DEBUG"
+        ) as first_logs:
+            evaluator._compute_feedbacks(in_evaluator_thread=True)
+        self.assertFalse(
+            any(
+                "Skipping sampling" in msg and "rec-2" in msg
+                for msg in first_logs.output
+            )
+        )
 
         mock_app.connector.get_events.return_value = pd.DataFrame([
             {
@@ -365,7 +374,19 @@ class TestOtelEvaluator(OtelTestCase):
                 },
             },
         ])
-        evaluator._compute_feedbacks(in_evaluator_thread=True)
+        with self.assertLogs(
+            "trulens.core.utils.evaluator", level="DEBUG"
+        ) as second_logs:
+            evaluator._compute_feedbacks(in_evaluator_thread=True)
+
+        self.assertTrue(
+            any(
+                "Skipping sampling for record_id=rec-2: already evaluated"
+                in msg
+                for msg in second_logs.output
+            ),
+            f"Expected already-evaluated sampling skip log, got: {second_logs.output}",
+        )
 
         self.assertEqual(2, mock_app.compute_feedbacks.call_count)
         self.assertEqual(
@@ -539,3 +560,108 @@ class TestOtelEvaluator(OtelTestCase):
             },
             batch_parents,
         )
+
+    def test_empty_parent_id_normalizes_to_none_without_fallback(
+        self,
+    ) -> None:
+        mock_app = MagicMock()
+        mock_app.app_name = "Parent Id App"
+        mock_app.app_version = "v1"
+        evaluator = Evaluator(mock_app)
+
+        without_record_col = pd.DataFrame([
+            {
+                "trace": {"span_id": "root_no_rec", "parent_id": ""},
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: (
+                        SpanAttributes.SpanType.RECORD_ROOT
+                    ),
+                    SpanAttributes.RECORD_ID: "rec-no-record",
+                },
+            },
+            {
+                "trace": {
+                    "span_id": "child_no_rec",
+                    "parent_id": "root_no_rec",
+                },
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: SpanAttributes.SpanType.RETRIEVAL,
+                    SpanAttributes.RECORD_ID: "rec-no-record",
+                },
+            },
+        ])
+        mock_app.connector.get_events.return_value = without_record_col
+        unprocessed = evaluator._get_record_id_to_unprocessed_events(None, None)
+        self.assertIn("rec-no-record", unprocessed)
+        no_rec_events = unprocessed["rec-no-record"]
+        self.assertEqual(2, len(no_rec_events))
+        no_rec_parents = {
+            row["trace"]["span_id"]: row["trace"]["parent_id"]
+            for _, row in no_rec_events.iterrows()
+        }
+        self.assertIsNone(no_rec_parents["root_no_rec"])
+        self.assertEqual("root_no_rec", no_rec_parents["child_no_rec"])
+
+        with_empty_fallbacks = pd.DataFrame([
+            {
+                "trace": {"span_id": "root_missing_fb", "parent_id": ""},
+                "record": {"name": "root"},
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: (
+                        SpanAttributes.SpanType.RECORD_ROOT
+                    ),
+                    SpanAttributes.RECORD_ID: "rec-missing-fb",
+                },
+            },
+            {
+                "trace": {
+                    "span_id": "child_missing_fb",
+                    "parent_id": "root_missing_fb",
+                },
+                "record": {"name": "retriever"},
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: SpanAttributes.SpanType.RETRIEVAL,
+                    SpanAttributes.RECORD_ID: "rec-missing-fb",
+                },
+            },
+            {
+                "trace": {"span_id": "root_empty_fb", "parent_id": ""},
+                "record": {"name": "root", "parent_span_id": ""},
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: (
+                        SpanAttributes.SpanType.RECORD_ROOT
+                    ),
+                    SpanAttributes.RECORD_ID: "rec-empty-fb",
+                },
+            },
+            {
+                "trace": {"span_id": "child_empty_fb", "parent_id": ""},
+                "record": {
+                    "name": "retriever",
+                    "parent_span_id": "root_empty_fb",
+                },
+                "record_attributes": {
+                    SpanAttributes.SPAN_TYPE: SpanAttributes.SpanType.RETRIEVAL,
+                    SpanAttributes.RECORD_ID: "rec-empty-fb",
+                },
+            },
+        ])
+        mock_app.connector.get_events.return_value = with_empty_fallbacks
+        unprocessed = evaluator._get_record_id_to_unprocessed_events(None, None)
+        self.assertEqual(
+            {"rec-missing-fb", "rec-empty-fb"}, set(unprocessed.keys())
+        )
+        missing_fb_parents = {
+            row["trace"]["span_id"]: row["trace"]["parent_id"]
+            for _, row in unprocessed["rec-missing-fb"].iterrows()
+        }
+        self.assertIsNone(missing_fb_parents["root_missing_fb"])
+        self.assertEqual(
+            "root_missing_fb", missing_fb_parents["child_missing_fb"]
+        )
+        empty_fb_parents = {
+            row["trace"]["span_id"]: row["trace"]["parent_id"]
+            for _, row in unprocessed["rec-empty-fb"].iterrows()
+        }
+        self.assertIsNone(empty_fb_parents["root_empty_fb"])
+        self.assertEqual("root_empty_fb", empty_fb_parents["child_empty_fb"])
