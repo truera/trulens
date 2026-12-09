@@ -1,3 +1,4 @@
+import operator
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -160,6 +161,37 @@ def _metric_version_col(metric: str, version: str) -> str:
     return f"{metric}_{version}"
 
 
+_FILTER_OPERATORS = {
+    ">": operator.gt,
+    "<": operator.lt,
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    "<=": operator.le,
+}
+
+
+def _filter_mask(
+    df: pd.DataFrame,
+    feedback_col: str,
+    op: str,
+    app1: str,
+    app2: Optional[str] = None,
+    value: Optional[float] = None,
+) -> pd.Series:
+    """Rows of `df` that pass one Advanced Filters clause.
+
+    Compares `feedback_col` for `app1` against `value`, or against the same
+    metric for `app2` when no value is given. The columns are looked up by
+    name, so any app version name works and nothing in it is run as code.
+    """
+    compare = _FILTER_OPERATORS[op]
+    left = df[_metric_version_col(feedback_col, app1)]
+    if value is not None:
+        return compare(left, value)
+    return compare(left, df[_metric_version_col(feedback_col, app2)])
+
+
 def _render_advanced_filters(
     query_col: pd.DataFrame,
     feedback_cols: List[str],
@@ -195,7 +227,7 @@ def _render_advanced_filters(
             metric_cols[col] for col in query_col.columns if col in metric_cols
         ]
 
-        operator = st_cols[2].selectbox(
+        op = st_cols[2].selectbox(
             "Operator",
             [">", "<", "==", "!=", ">=", "<="],
             label_visibility="collapsed",
@@ -234,7 +266,7 @@ def _render_advanced_filters(
             )
             value = None
 
-        return app1, app2, value, operator, feedback_col
+        return app1, app2, value, op, feedback_col
 
     with (
         st.expander(
@@ -272,12 +304,12 @@ def _render_advanced_filters(
                 # TODO: test this
                 continue
 
-            app1, app2, value, operator, feedback_col = clause_fields
+            app1, app2, value, op, feedback_col = clause_fields
             filters.append({
                 "app1": app1,
                 "app2": app2,
                 "value": value,
-                "operator": operator,
+                "operator": op,
                 "feedback_col": feedback_col,
             })
 
@@ -310,21 +342,19 @@ def _render_advanced_filters(
                 app1 = filter_dict["app1"]
                 app2 = filter_dict["app2"]
                 value = filter_dict["value"]
-                operator = filter_dict["operator"]
+                op = filter_dict["operator"]
                 feedback_col = filter_dict["feedback_col"]
 
-                if value is not None:
-                    out = out[
-                        eval(
-                            f"out['{_metric_version_col(feedback_col, app1)}'] {operator} {value}"
-                        )
-                    ]
-                else:
-                    out = out[
-                        eval(
-                            f"out['{_metric_version_col(feedback_col, app1)}'] {operator} out['{_metric_version_col(feedback_col, app2)}']"
-                        )
-                    ]
+                out = out[
+                    _filter_mask(
+                        out,
+                        feedback_col,
+                        op,
+                        app1,
+                        app2=app2,
+                        value=value,
+                    )
+                ]
 
     if out is not None:
         if len(out) == len(query_col):

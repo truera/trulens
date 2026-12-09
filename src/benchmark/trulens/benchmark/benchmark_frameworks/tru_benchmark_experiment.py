@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import as_completed
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -210,14 +209,23 @@ class TruBenchmarkExperiment:
                     )
                     future_to_index[future] = position
 
-            for future in as_completed(future_to_index):
-                position = future_to_index[future]
+            # Collect in submit order, not completion order, so the scores of
+            # a row's expected_chunks stay in chunk order.
+            for future, position in future_to_index.items():
                 try:
                     ret = future.result()
                     index_to_results.setdefault(position, []).append(ret)
 
                 except Exception as e:
                     log.error(f"Row generated an exception: {e}")
+
+            # A failed row comes back as a bare nan. When other rows carry a
+            # confidence, give it a nan one so meta_scores stays aligned.
+            has_meta = any(
+                isinstance(ret, tuple)
+                for results in index_to_results.values()
+                for ret in results
+            )
 
             # Process results in the original order. index_to_results is
             # keyed by position, so this range always lines up.
@@ -226,6 +234,8 @@ class TruBenchmarkExperiment:
                     for ret in index_to_results[position]:
                         if isinstance(ret, float):
                             score = ret
+                            if has_meta:
+                                meta_scores.append(float("nan"))
                         else:
                             score, metadata = ret
                             meta_scores.append(metadata)

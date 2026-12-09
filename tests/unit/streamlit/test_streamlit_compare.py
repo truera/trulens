@@ -194,3 +194,58 @@ def test_filter_keeps_sorted_version_order():
     result = app.session_state[f"{COMPARE_PAGE_NAME}.record_filter.result"]
     # answer_relevance_v1 > answer_relevance_v2 holds only for q1.
     assert list(result.index) == ["q1"]
+
+
+@pytest.mark.parametrize(
+    "v1, v2",
+    [
+        ("v1's build", "v2"),
+        ("v1", "v2's build"),
+        ("v1]", "v[2"),
+        ("v 1", "v 2"),
+    ],
+)
+def test_filter_works_with_quotes_and_brackets_in_version_names(v1, v2):
+    metrics = ["relevance"]
+    app = _run_with_one_filter_clause(
+        _col_data(metrics, {v1: [[0.9, 0.1]], v2: [[0.2, 0.8]]}),
+        metrics,
+    )
+
+    app.selectbox(key=_clause_key("operator")).set_value(">")
+    apply = [b for b in app.button if b.label == "Apply Filter"]
+    apply[0].click().run()
+    assert not app.exception
+
+    result = app.session_state[f"{COMPARE_PAGE_NAME}.record_filter.result"]
+    # The first version beats the second only for q1.
+    assert list(result.index) == ["q1"]
+
+
+@pytest.mark.parametrize(
+    "op, expected",
+    [
+        (">", ["q2"]),
+        ("<", ["q1"]),
+        ("==", ["q3"]),
+        ("!=", ["q1", "q2"]),
+        (">=", ["q2", "q3"]),
+        ("<=", ["q1", "q3"]),
+    ],
+)
+def test_filter_mask_compares_against_value_and_version(op, expected):
+    df = pd.DataFrame(
+        {
+            "relevance_v1's": [0.1, 0.9, 0.5],
+            "relevance_v2": [0.5, 0.5, 0.5],
+        },
+        index=["q1", "q2", "q3"],
+    )
+
+    by_value = compare_tab._filter_mask(df, "relevance", op, "v1's", value=0.5)
+    by_version = compare_tab._filter_mask(
+        df, "relevance", op, "v1's", app2="v2"
+    )
+
+    assert list(df[by_value].index) == expected
+    assert list(df[by_version].index) == expected

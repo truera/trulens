@@ -42,18 +42,35 @@ def _redact(value: Any) -> Any:
     return value
 
 
+def _utf8(text: str) -> bytes:
+    # Hook payloads are parsed from JSON, which can carry lone surrogates.
+    return text.encode("utf-8", errors="surrogatepass")
+
+
+def _truncated(text: str, max_bytes: int) -> str:
+    return _utf8(text)[:max_bytes].decode(errors="ignore") + "...[TRUNCATED]"
+
+
 def _bounded(value: Any, max_bytes: int) -> Any:
     if value is None:
         return None
     redacted = _redact(value)
+    if isinstance(redacted, str):
+        # Bound text by its own bytes. Going through json.dumps would quote it,
+        # escape newlines, and turn non-ASCII characters into \uXXXX escapes.
+        if len(_utf8(redacted)) <= max_bytes:
+            return redacted
+        return _truncated(redacted, max_bytes)
     encoded = json.dumps(
-        redacted, default=str, sort_keys=True, separators=(",", ":")
+        redacted,
+        default=str,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
-    if len(encoded.encode()) <= max_bytes:
+    if len(_utf8(encoded)) <= max_bytes:
         return redacted
-    return (
-        encoded.encode()[:max_bytes].decode(errors="ignore") + "...[TRUNCATED]"
-    )
+    return _truncated(encoded, max_bytes)
 
 
 class CapturePolicy:

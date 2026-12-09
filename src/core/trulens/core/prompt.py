@@ -124,7 +124,7 @@ def create_prompt(
         tags=list(tags) if tags else [],
     )
     db.insert_prompt(prompt)
-    return prompt
+    return db.get_prompt(prompt_id=prompt.prompt_id) or prompt
 
 
 def create_prompt_version(
@@ -191,7 +191,9 @@ def create_prompt_version(
     if cache is not None:
         cache.invalidate(resolved_prompt.prompt_id, prompt_schema.LATEST_LABEL)
 
-    return version
+    # When the content already exists, the stored version keeps its own
+    # parent, note, author, and creation time.
+    return db.get_prompt_version(version.version_id) or version
 
 
 def set_prompt_label(
@@ -261,7 +263,8 @@ def resolve_prompt(
         A [ResolvedPrompt][trulens.core.schema.prompt.ResolvedPrompt].
 
     Raises:
-        ValueError: If the prompt, label, or version does not exist.
+        ValueError: If the prompt, label, or version does not exist, or the
+            version belongs to a different prompt.
     """
 
     resolved_prompt = as_prompt(db, prompt)
@@ -295,6 +298,13 @@ def resolve_prompt(
     version = db.get_prompt_version(version_id)
     if version is None:
         raise ValueError(f"No prompt version with id {version_id!r} exists.")
+    if version.prompt_id != resolved_prompt.prompt_id:
+        owner = db.get_prompt(prompt_id=version.prompt_id)
+        owner_name = owner.slug if owner is not None else version.prompt_id
+        raise ValueError(
+            f"Version {version_id!r} does not belong to prompt "
+            f"{resolved_prompt.slug!r}; it belongs to {owner_name!r}."
+        )
 
     return prompt_schema.ResolvedPrompt(
         prompt=resolved_prompt,

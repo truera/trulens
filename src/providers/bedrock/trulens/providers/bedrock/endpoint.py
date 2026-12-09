@@ -2,7 +2,7 @@ import inspect
 import json
 import logging
 import pprint
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, List, Optional
 
 import boto3
 from botocore import client as botocore_client
@@ -13,6 +13,36 @@ from trulens.core.utils import python as python_utils
 logger = logging.getLogger(__name__)
 
 pp = pprint.PrettyPrinter()
+
+
+class _BedrockStreamWrapper:
+    """Passthrough wrapper for Bedrock EventStream responses.
+
+    Forwards each chunk to registered TruLens callbacks as the caller iterates
+    over the stream, instead of exhausting the stream inside
+    ``handle_wrapped_call``.
+    """
+
+    def __init__(
+        self,
+        stream: Iterable[Any],
+        callbacks: List[core_endpoint.EndpointCallback],
+    ) -> None:
+        self._stream = stream
+        self._callbacks = callbacks
+
+    def add_callback(self, callback: core_endpoint.EndpointCallback) -> None:
+        if not any(cb is callback for cb in self._callbacks):
+            self._callbacks.append(callback)
+
+    def __iter__(self) -> Iterator[Any]:
+        for chunk in self._stream:
+            for cb in self._callbacks:
+                cb.handle_generation_chunk(response=chunk)
+            yield chunk
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
 
 
 class BedrockCallback(core_endpoint.EndpointCallback):
@@ -47,19 +77,49 @@ class BedrockCallback(core_endpoint.EndpointCallback):
             return
 
         data = json.loads(data.decode())
-
-        metrics = data.get("amazon-bedrock-invocationMetrics")
-        # Hopefully metrics are given only once at the last chunk so the below
-        # adds are correct.
-        if metrics is None:
+        if not isinstance(data, dict):
             return
 
-        output_tokens = metrics.get("outputTokenCount")
+        metrics = data.get("amazon-bedrock-invocationMetrics")
+        metadata = data.get("metadata")
+        metadata_usage = (
+            metadata.get("usage") if isinstance(metadata, dict) else None
+        )
+
+        if not isinstance(metrics, dict) and not isinstance(
+            metadata_usage, dict
+        ):
+            return
+
+        input_tokens = (
+            metrics.get("inputTokenCount")
+            if isinstance(metrics, dict)
+            else None
+        )
+        output_tokens = (
+            metrics.get("outputTokenCount")
+            if isinstance(metrics, dict)
+            else None
+        )
+
+        # Amazon Nova streams report 0/0 in amazon-bedrock-invocationMetrics
+        # and carry actual token counts in metadata.usage.
+        if isinstance(metadata_usage, dict):
+            meta_in = metadata_usage.get("inputTokens")
+            meta_out = metadata_usage.get("outputTokens")
+            if meta_in is not None and (
+                input_tokens is None or int(input_tokens) == 0
+            ):
+                input_tokens = meta_in
+            if meta_out is not None and (
+                output_tokens is None or int(output_tokens) == 0
+            ):
+                output_tokens = meta_out
+
         if output_tokens is not None:
             self.cost.n_completion_tokens += int(output_tokens)
             self.cost.n_tokens += int(output_tokens)
 
-        input_tokens = metrics.get("inputTokenCount")
         if input_tokens is not None:
             self.cost.n_prompt_tokens += int(input_tokens)
             self.cost.n_tokens += int(input_tokens)
@@ -220,10 +280,20 @@ class BedrockEndpoint(core_endpoint.Endpoint):
 
             body = response.get("body")
             if body is not None and isinstance(body, Iterable):
-                for chunk in body:
-                    self.global_callback.handle_generation_chunk(response=chunk)
-                    if callback is not None:
-                        callback.handle_generation_chunk(response=chunk)
+                callbacks: List[core_endpoint.EndpointCallback] = [
+                    self.global_callback
+                ]
+                if (
+                    callback is not None
+                    and callback is not self.global_callback
+                ):
+                    callbacks.append(callback)
+
+                if isinstance(body, _BedrockStreamWrapper):
+                    for cb in callbacks:
+                        body.add_callback(cb)
+                else:
+                    response["body"] = _BedrockStreamWrapper(body, callbacks)
 
             else:
                 logger.warning(
