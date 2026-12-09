@@ -555,7 +555,9 @@ class SQLAlchemyDB(core_db.DB):
                 .filter_by(app_id=app.app_id)
                 .first()
             ):
-                _app.app_json = app.model_dump_json()
+                _app.app_json = app.model_dump_json(
+                    redact_keys=self.redact_keys
+                )
             else:
                 _app = self.orm.AppDefinition.parse(
                     app, redact_keys=self.redact_keys
@@ -2380,7 +2382,9 @@ class SQLAlchemyDB(core_db.DB):
                 .first()
             ):
                 # Update the existing record for idempotency
-                _ground_truth.ground_truth_json = ground_truth.model_dump_json()
+                _ground_truth.ground_truth_json = ground_truth.model_dump_json(
+                    redact_keys=self.redact_keys
+                )
             else:
                 _ground_truth = self.orm.GroundTruth.parse(
                     ground_truth, redact_keys=self.redact_keys
@@ -2423,7 +2427,9 @@ class SQLAlchemyDB(core_db.DB):
                     ]
                     # Update the existing record for idempotency
                     existing_record.ground_truth_json = (
-                        ground_truth.model_dump_json()
+                        ground_truth.model_dump_json(
+                            redact_keys=self.redact_keys
+                        )
                     )
                 else:
                     new_ground_truth = self.orm.GroundTruth.parse(
@@ -2554,7 +2560,9 @@ class SQLAlchemyDB(core_db.DB):
                 .first()
             ):
                 # Update the existing record for idempotency
-                _dataset.dataset_json = dataset.model_dump_json()
+                _dataset.dataset_json = dataset.model_dump_json(
+                    redact_keys=self.redact_keys
+                )
             else:
                 _dataset = self.orm.Dataset.parse(
                     dataset, redact_keys=self.redact_keys
