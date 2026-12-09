@@ -62,6 +62,70 @@ class TestPromptSchema(unittest.TestCase):
         self.assertEqual(chat.version_id, same_chat.version_id)
         self.assertNotEqual(chat.version_id, text.version_id)
 
+    def test_chat_version_id_tracks_message_order(self):
+        def chat(*messages):
+            return prompt_schema.PromptVersion(
+                prompt_id="p",
+                prompt_type="chat",
+                messages=[
+                    {"role": role, "content": content}
+                    for role, content in messages
+                ],
+            )
+
+        examples = chat(
+            ("user", "Q1"),
+            ("assistant", "A1"),
+            ("user", "Q2"),
+            ("assistant", "A2"),
+            ("user", "{{question}}"),
+        )
+        reordered_examples = chat(
+            ("user", "Q2"),
+            ("assistant", "A2"),
+            ("user", "Q1"),
+            ("assistant", "A1"),
+            ("user", "{{question}}"),
+        )
+        self.assertNotEqual(examples.version_id, reordered_examples.version_id)
+
+        swapped = chat(("system", "{{question}}"), ("user", "Be terse."))
+        self.assertNotEqual(
+            chat(("system", "Be terse."), ("user", "{{question}}")).version_id,
+            swapped.version_id,
+        )
+
+    def test_chat_version_id_covers_whole_content_blocks(self):
+        def image_prompt(url, image_first=False):
+            blocks = [
+                {"type": "text", "text": "Describe {{detail}}"},
+                {"type": "image_url", "image_url": {"url": url}},
+            ]
+            if image_first:
+                blocks.reverse()
+            return prompt_schema.PromptVersion(
+                prompt_id="p",
+                prompt_type="chat",
+                messages=[{"role": "user", "content": blocks}],
+            )
+
+        cat = image_prompt("https://example.com/cat.png")
+
+        self.assertEqual(
+            cat.version_id,
+            image_prompt("https://example.com/cat.png").version_id,
+        )
+        self.assertNotEqual(
+            cat.version_id,
+            image_prompt("https://example.com/dog.png").version_id,
+        )
+        self.assertNotEqual(
+            cat.version_id,
+            image_prompt(
+                "https://example.com/cat.png", image_first=True
+            ).version_id,
+        )
+
     def test_version_id_covers_defaults_and_response_format(self):
         base = prompt_schema.PromptVersion(
             prompt_id="p", prompt_type="text", text="hi"
@@ -406,6 +470,32 @@ class TestPromptPersistence(unittest.TestCase):
         self.assertEqual(stored.prompt_id, self.prompt.prompt_id)
         self.assertEqual(stored.name, "Renamed")
         self.assertEqual(stored.tags, ["support"])
+
+    def test_changed_image_url_is_stored_as_a_new_version(self):
+        def messages(url):
+            return [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "{{question}}"},
+                        {"type": "image_url", "image_url": {"url": url}},
+                    ],
+                }
+            ]
+
+        first = self.session.create_prompt_version(
+            prompt=self.prompt, messages=messages("https://example.com/a.png")
+        )
+        second = self.session.create_prompt_version(
+            prompt=self.prompt, messages=messages("https://example.com/b.png")
+        )
+
+        self.assertNotEqual(first.version_id, second.version_id)
+        latest = self.session.get_prompt(self.prompt).version
+        self.assertEqual(
+            latest.messages[0].content[1]["image_url"]["url"],
+            "https://example.com/b.png",
+        )
 
     def test_creating_the_same_version_is_idempotent(self):
         first = self._version("Answer.", change_note="one")
