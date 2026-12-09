@@ -162,6 +162,61 @@ class TestPromptSchema(unittest.TestCase):
             [{"role": "user", "content": [{"type": "text", "text": "why"}]}],
         )
 
+    def test_nested_block_values_are_templated(self):
+        version = prompt_schema.PromptVersion(
+            prompt_id="p",
+            prompt_type="chat",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Describe it for {{audience}}.",
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "{{image_url}}"},
+                        },
+                    ],
+                }
+            ],
+        )
+        resolved = prompt_schema.ResolvedPrompt(
+            prompt=prompt_schema.Prompt(slug="s", prompt_type="chat"),
+            version=version,
+        )
+
+        messages = resolved.build(
+            audience="kids", image_url="https://example.com/cat.png"
+        )
+
+        self.assertEqual(version.variables, ["audience", "image_url"])
+        self.assertEqual(
+            messages[0]["content"][1],
+            {
+                "type": "image_url",
+                "image_url": {"url": "https://example.com/cat.png"},
+            },
+        )
+
+        with self.assertRaises(prompt_schema.InvalidTemplateError):
+            prompt_schema.PromptVersion(
+                prompt_id="p",
+                prompt_type="chat",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": "{{ image.url }}"},
+                            }
+                        ],
+                    }
+                ],
+            )
+
 
 class TestRendering(unittest.TestCase):
     def setUp(self):
