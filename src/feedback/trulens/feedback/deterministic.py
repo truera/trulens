@@ -394,7 +394,16 @@ def judge_agreement(
     are agreement below chance (systematic disagreement). Callers
     aggregating or plotting feedback scores should keep that range
     in mind: a negative kappa is a real measurement, not an error
-    or a missing value. When both sequences are constant on the
+    or a missing value. One exact value needs care: a kappa of
+    exactly -1.0 is the same number TruLens uses for
+    UNPARSABLE_SCORE, the sentinel stored when a judge produces
+    nothing parseable. Wrapped in a Metric, a record of perfect
+    disagreement is therefore read as a judge failure and left out
+    of record scores, aggregates, the leaderboard, run comparisons,
+    and guardrails. The raw value stays in the returned meta under
+    cohens_kappa. The return value is left as Cohen's kappa,
+    matching scikit-learn, rather than rescaled into [0.0, 1.0].
+    When both sequences are constant on the
     same single category, the agreement expected by chance is 1.0
     and kappa is formally undefined (scikit-learn returns NaN there);
     this function returns 1.0, since the raters did agree on every
@@ -438,6 +447,12 @@ def judge_agreement(
             ),
         })
         ```
+
+    The selectors gather one list per span, so the example needs a
+    single span holding each judge's whole verdict list. Verdicts
+    spread one per span are not gathered into one list: each span
+    hands the function a bare string, which it refuses with a
+    TypeError.
 
     Args:
         ratings_a: The first rater's categorical labels, one per item,

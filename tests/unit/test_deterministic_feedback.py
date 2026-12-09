@@ -201,6 +201,20 @@ class TestJudgeAgreement:
         assert meta["observed_agreement"] == 0.0
         assert meta["num_disagreements"] == 4
 
+    def test_perfect_disagreement_is_the_unparsable_sentinel(self):
+        # Perfect disagreement is a real measurement, but its value is
+        # exactly the UNPARSABLE_SCORE sentinel (-1.0), so the Metric,
+        # record, leaderboard, and guardrail paths read it as a judge
+        # failure and leave it out. Pin that collision here so it stays
+        # visible until the sentinel handling learns to tell the two
+        # apart; the raw value stays in meta under cohens_kappa.
+        from trulens.core.utils import constants as constants_utils
+
+        kappa, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert kappa == constants_utils.UNPARSABLE_SCORE
+        assert constants_utils.is_unparsable_score(kappa)
+        assert meta["cohens_kappa"] == -1.0
+
     def test_worked_example_multiclass(self):
         # Computed by hand: 6 of 10 pairs agree; both marginals are
         # (4, 4, 2) over (x, y, z), so expected agreement is
