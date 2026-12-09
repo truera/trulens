@@ -17,10 +17,27 @@ This module provides:
 from __future__ import annotations
 
 import logging
+import math
 import random
 from typing import Any, Callable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_score(score: Any) -> bool:
+    return isinstance(score, (int, float)) and math.isfinite(score)
+
+
+def _rank_key(item: Tuple[str, float]) -> Tuple[bool, float]:
+    """Rank finite scores by value and every non-finite score below them.
+
+    ``nan`` compares false with everything, so sorting or taking ``max`` on raw
+    scores leaves a ``nan`` entry wherever it started, possibly first.
+    """
+    score = item[1]
+    if _is_finite_score(score):
+        return (True, float(score))
+    return (False, float("-inf"))
 
 
 class TruGEPA:
@@ -188,7 +205,14 @@ def run_evolution(
         scored: List[Tuple[str, float]] = [
             (prompt, fitness_fn(prompt)) for prompt in population
         ]
-        scored.sort(key=lambda x: x[1], reverse=True)
+        for prompt, score in scored:
+            if not _is_finite_score(score):
+                logger.warning(
+                    "Fitness returned a non-finite score (%r) for a candidate; "
+                    "ranking it below every finite score.",
+                    score,
+                )
+        scored.sort(key=_rank_key, reverse=True)
 
         best_prompt, best_score = scored[0]
         history.append((best_prompt, best_score))
@@ -205,5 +229,5 @@ def run_evolution(
             parent = random.choice(survivors)
             population.append(mutate_fn(parent))
 
-    best_prompt, best_score = max(history, key=lambda x: x[1])
+    best_prompt, best_score = max(history, key=_rank_key)
     return best_prompt, best_score, history

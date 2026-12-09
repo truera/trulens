@@ -240,3 +240,35 @@ class TestRunEvolution(TestCase):
         )
         self.assertIsInstance(best, str)
         self.assertAlmostEqual(score, 0.5)
+
+    def test_nan_score_ranks_below_finite_scores(self):
+        scores = {"base": float("nan"), "base!": 0.4, "base!!": 0.9}
+
+        with self.assertLogs("trulens.apps.gepa.fitness", level="WARNING"):
+            best_prompt, best_score, history = run_evolution(
+                base_prompt="base",
+                fitness_fn=lambda prompt: scores.get(prompt, 0.1),
+                mutate_fn=lambda prompt: prompt + "!",
+                n_generations=3,
+                population_size=3,
+                top_k=1,
+                seed=0,
+            )
+
+        self.assertEqual((best_prompt, best_score), ("base!!", 0.9))
+        self.assertEqual(history[0], ("base!", 0.4))
+
+    def test_all_nan_scores_still_return_a_result(self):
+        best_prompt, best_score, history = run_evolution(
+            base_prompt="base",
+            fitness_fn=lambda prompt: float("nan"),
+            mutate_fn=lambda prompt: prompt + "!",
+            n_generations=2,
+            population_size=2,
+            top_k=1,
+            seed=0,
+        )
+
+        self.assertEqual(len(history), 2)
+        self.assertIn(best_prompt, {prompt for prompt, _ in history})
+        self.assertNotEqual(best_score, best_score)  # nan
