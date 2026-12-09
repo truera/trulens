@@ -361,6 +361,45 @@ class TestRendering(unittest.TestCase):
             first.rendered_content_hash, different.rendered_content_hash
         )
 
+    def test_rendered_hash_tracks_where_each_value_lands(self):
+        def render_swapped(messages):
+            resolved = prompt_schema.ResolvedPrompt(
+                prompt=self.prompt,
+                version=prompt_schema.PromptVersion(
+                    prompt_id=self.prompt.prompt_id,
+                    prompt_type="chat",
+                    messages=messages,
+                ),
+            )
+            return (
+                resolved.render(first="Is it safe?", second="Yes."),
+                resolved.render(first="Yes.", second="Is it safe?"),
+            )
+
+        cases = {
+            "messages": [
+                {"role": "user", "content": "{{first}}"},
+                {"role": "assistant", "content": "{{second}}"},
+            ],
+            "blocks": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "{{first}}"},
+                        {"type": "text", "text": "{{second}}"},
+                    ],
+                }
+            ],
+        }
+        for case, messages in cases.items():
+            with self.subTest(case=case):
+                asked, swapped = render_swapped(messages)
+
+                self.assertNotEqual(asked.messages, swapped.messages)
+                self.assertNotEqual(
+                    asked.rendered_content_hash, swapped.rendered_content_hash
+                )
+
     def test_build_returns_messages_for_chat_only(self):
         self.assertEqual(
             self.resolved.build(question="a"),
