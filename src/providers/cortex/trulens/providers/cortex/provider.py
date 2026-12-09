@@ -218,6 +218,10 @@ class Cortex(
         else:
             raise ValueError("`prompt` or `messages` must be specified.")
 
+        # Cortex COMPLETE has no `reasoning_effort` option; reasoning models
+        # (e.g. deepseek-r1) reason without it, so this knob is a no-op here.
+        kwargs.pop("reasoning_effort", None)
+
         return self._invoke_cortex_complete(**kwargs)
 
     def _get_answer_agreement(
