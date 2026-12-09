@@ -378,6 +378,22 @@ class TestPromptPersistence(unittest.TestCase):
                 slug="support-assistant", prompt_type="text"
             )
 
+    def test_metadata_update_keeps_created_at(self):
+        db = self.session.connector.db
+        created_at = db.get_prompt(slug="support-assistant").created_at
+
+        returned = self.session.create_prompt(
+            slug="support-assistant",
+            prompt_type="chat",
+            description="Answers support questions.",
+        )
+
+        stored = db.get_prompt(slug="support-assistant")
+        self.assertEqual(stored.description, "Answers support questions.")
+        self.assertEqual(stored.created_at, created_at)
+        self.assertGreater(stored.updated_at, created_at)
+        self.assertEqual(returned, stored)
+
     def test_prompt_metadata_updates_in_place(self):
         self.session.create_prompt(
             slug="support-assistant",

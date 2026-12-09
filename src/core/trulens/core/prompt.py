@@ -124,7 +124,7 @@ def create_prompt(
         tags=list(tags) if tags else [],
     )
     db.insert_prompt(prompt)
-    return prompt
+    return db.get_prompt(prompt_id=prompt.prompt_id) or prompt
 
 
 def create_prompt_version(
