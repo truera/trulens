@@ -37,7 +37,9 @@ def nest_metadata(
 
 def nested_update(metadata: dict, update: dict):
     for k, v in update.items():
-        if isinstance(v, dict) and k in metadata:
+        # Merge only into a dict. A nested key such as `model.temperature`
+        # replaces a plain `model` value.
+        if isinstance(v, dict) and isinstance(metadata.get(k), dict):
             nested_update(metadata[k], v)
         else:
             metadata[k] = v
