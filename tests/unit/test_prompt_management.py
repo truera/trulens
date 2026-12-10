@@ -537,6 +537,30 @@ class TestPromptPersistence(unittest.TestCase):
             second.version_id,
         )
 
+    def test_explicit_parent_must_be_a_version_of_the_same_prompt(self):
+        first = self._version("Answer.")
+        other = self.session.create_prompt(slug="other", prompt_type="text")
+        other_version = self.session.create_prompt_version(
+            prompt=other, text="hello"
+        )
+
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            self._version(
+                "Answer. Cite the policy.",
+                parent_version_id=other_version.version_id,
+            )
+        with self.assertRaisesRegex(ValueError, "No prompt version"):
+            self._version(
+                "Answer. Cite the policy.",
+                parent_version_id="prompt_version_missing",
+            )
+        self.assertEqual(len(self.session.get_prompt_versions(self.prompt)), 1)
+
+        second = self._version(
+            "Answer. Cite the policy.", parent_version_id=first.version_id
+        )
+        self.assertEqual(second.parent_version_id, first.version_id)
+
     def test_exact_lookup_is_stable_after_labels_move(self):
         first = self._version("Answer.")
         second = self._version("Answer. Cite the policy.")
