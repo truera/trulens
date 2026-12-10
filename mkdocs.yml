@@ -104,6 +104,7 @@ plugins:
             - src/providers/huggingface
             - src/providers/langchain
             - src/providers/litellm
+            - src/providers/nodecode
             - src/providers/ollama
             - src/providers/openai
             - src/providers/orcarouter

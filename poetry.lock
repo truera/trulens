@@ -12550,6 +12550,26 @@ type = "directory"
 url = "src/providers/litellm"
 
 [[package]]
+name = "trulens-providers-nodecode"
+version = "2.17.0"
+description = "A TruLens extension package adding Nodecode API support for LLM App evaluation."
+optional = false
+python-versions = "^3.10"
+groups = ["providers"]
+files = []
+develop = true
+
+[package.dependencies]
+openai = ">=1.52.1,<2.0.0"
+trulens-core = "^2.0.0"
+trulens-feedback = "^2.0.0"
+trulens-providers-openai = "^2.0.0"
+
+[package.source]
+type = "directory"
+url = "src/providers/nodecode"
+
+[[package]]
 name = "trulens-providers-ollama"
 version = "2.17.0"
 description = "Library to systematically track and evaluate LLM based applications."
@@ -13953,4 +13973,4 @@ otlp = ["opentelemetry-exporter-otlp-proto-grpc"]
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.10"
-content-hash = "12d92258b78f557474671ed9e04005fa1fb7c036c1b8cefa54288057c1351bdf"
+content-hash = "7732c1df43319daf51e42f7ac63e0686d394519fcd901a4b35562c6460fd775a"

@@ -43,6 +43,7 @@ optional_mods = dict(
         "trulens.providers.openai.provider",
         "trulens.providers.openai.endpoint",
         "trulens.providers.orcarouter.provider",
+        "trulens.providers.nodecode.provider",
     ],
 )
 
