@@ -4,11 +4,13 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import pandas as pd
 from trulens.core import TruSession
 from trulens.core import prompt as core_prompt
 from trulens.core.schema import prompt as prompt_schema
+from trulens.core.utils import keys as key_utils
 
 
 def _chat_messages(system: str = "Answer using the support policy."):
@@ -724,6 +726,28 @@ class TestPromptPersistence(unittest.TestCase):
         self.assertNotIn("12345", serialized)
         self.assertNotIn("api_key", serialized)
         self.assertEqual(stored.model_defaults, {"temperature": 0.2})
+
+    def test_metadata_update_redacts_keys_like_an_insert(self):
+        db = self.session.connector.db
+        secret = "sk-not-a-real-key"
+
+        with (
+            mock.patch.object(db, "redact_keys", True),
+            mock.patch.object(key_utils, "values_to_redact", {secret}),
+        ):
+            # Insert path: a new slug.
+            self.session.create_prompt(
+                slug="billing-assistant", prompt_type="text", description=secret
+            )
+            # Update path: an existing slug.
+            self.session.create_prompt(
+                slug="support-assistant", prompt_type="chat", description=secret
+            )
+
+        for slug in ["billing-assistant", "support-assistant"]:
+            with self.subTest(slug=slug):
+                stored = db.get_prompt(slug=slug)
+                self.assertEqual(stored.description, key_utils.REDACTED_VALUE)
 
     def test_prompts_and_versions_are_listed(self):
         version = self._version("Answer.", change_note="one")

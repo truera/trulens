@@ -2614,7 +2614,9 @@ class SQLAlchemyDB(core_db.DB):
                 prompt = prompt.model_copy(
                     update={"created_at": stored.created_at}
                 )
-                _prompt.prompt_json = prompt.model_dump_json()
+                _prompt.prompt_json = prompt.model_dump_json(
+                    redact_keys=self.redact_keys
+                )
             else:
                 _prompt = self.orm.Prompt.parse(
                     prompt, redact_keys=self.redact_keys
