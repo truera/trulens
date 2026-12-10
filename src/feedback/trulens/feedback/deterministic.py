@@ -388,22 +388,17 @@ def judge_agreement(
     raw agreement rate says. No LLM calls are made; the statistic is
     computed directly from the label counts.
 
-    Unlike the [0.0, 1.0] feedback scores, kappa ranges over
-    [-1.0, 1.0] by definition: 1.0 is perfect agreement, 0.0 is
-    agreement at the level expected by chance, and negative values
-    are agreement below chance (systematic disagreement). Callers
-    aggregating or plotting feedback scores should keep that range
-    in mind: a negative kappa is a real measurement, not an error
-    or a missing value. One exact value needs care: a kappa of
-    exactly -1.0 is the same number TruLens uses for
-    UNPARSABLE_SCORE, the sentinel stored when a judge produces
-    nothing parseable. Wrapped in a Metric, a record of perfect
-    disagreement is therefore read as a judge failure: it is left
-    out of record scores, aggregates, the leaderboard, run
-    comparisons, and batch aggregation, and guardrails reject it.
-    The raw value stays in the returned meta under cohens_kappa.
-    The return value is left as Cohen's kappa, matching
-    scikit-learn, rather than rescaled into [0.0, 1.0].
+    The returned score is Cohen's kappa rescaled into [0.0, 1.0] as
+    (kappa + 1.0) / 2.0, so it sits in the range feedback scores use:
+    1.0 is perfect agreement, 0.5 is agreement at the level expected
+    by chance, and 0.0 is perfect disagreement. The rescale keeps the
+    worst possible agreement from colliding with UNPARSABLE_SCORE, the
+    sentinel TruLens stores when a judge produces nothing parseable:
+    a record of perfect disagreement used to return exactly -1.0 and
+    was read as a judge failure everywhere downstream. The raw kappa
+    stays in the returned meta under cohens_kappa, so a caller that
+    needs the standard [-1.0, 1.0] value, or the scikit-learn check,
+    reads it there.
     When both sequences are constant on the
     same single category, the agreement expected by chance is 1.0
     and kappa is formally undefined (scikit-learn returns NaN there);
@@ -419,11 +414,12 @@ def judge_agreement(
         ```python
         from trulens.feedback.deterministic import judge_agreement
 
-        kappa, meta = judge_agreement(
+        score, meta = judge_agreement(
             ["pass", "fail", "pass", "fail"],
             ["pass", "fail", "fail", "fail"],
         )
-        # kappa == 0.5, meta["observed_agreement"] == 0.75
+        # score == 0.75, meta["cohens_kappa"] == 0.5,
+        # meta["observed_agreement"] == 0.75
         ```
 
     The function can also be wrapped in a `Metric`, with selectors
@@ -466,8 +462,9 @@ def judge_agreement(
             the same order.
 
     Returns:
-        Tuple[float, Dict[str, Any]]: Cohen's kappa, and a meta dict
-            with `cohens_kappa` (the same value), `observed_agreement`
+        Tuple[float, Dict[str, Any]]: the rescaled score
+            (kappa + 1.0) / 2.0 in [0.0, 1.0], and a meta dict with
+            `cohens_kappa` (the raw Cohen's kappa), `observed_agreement`
             and `expected_agreement` (the two proportions kappa is
             computed from), `num_ratings`, `num_agreements`,
             `num_disagreements`, `categories` (every label either rater
@@ -524,4 +521,7 @@ def judge_agreement(
         "categories": categories,
         "confusion": confusion,
     }
-    return (kappa, meta)
+    # Rescale into the [0.0, 1.0] range feedback scores use. The raw
+    # kappa of exactly -1.0 is the UNPARSABLE_SCORE sentinel, so
+    # returning it made perfect disagreement read as a judge failure.
+    return ((kappa + 1.0) / 2.0, meta)

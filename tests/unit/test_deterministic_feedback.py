@@ -180,8 +180,9 @@ class TestConversationRepetition:
 
 class TestJudgeAgreement:
     def test_perfect_agreement(self):
-        kappa, meta = judge_agreement([1, 0, 1, 1, 0], [1, 0, 1, 1, 0])
-        assert kappa == 1.0
+        score, meta = judge_agreement([1, 0, 1, 1, 0], [1, 0, 1, 1, 0])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
         assert meta["observed_agreement"] == 1.0
         assert meta["num_ratings"] == 5
         assert meta["num_agreements"] == 5
@@ -189,40 +190,44 @@ class TestJudgeAgreement:
 
     def test_chance_level_agreement(self):
         # Both raters split 50/50 and agree on half the items, which is
-        # exactly what chance predicts from their marginals.
-        kappa, meta = judge_agreement([0, 0, 1, 1], [0, 1, 0, 1])
-        assert kappa == 0.0
+        # exactly what chance predicts from their marginals. Chance
+        # level agreement rescales to 0.5.
+        score, meta = judge_agreement([0, 0, 1, 1], [0, 1, 0, 1])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
         assert meta["observed_agreement"] == 0.5
         assert meta["expected_agreement"] == 0.5
 
     def test_systematic_disagreement(self):
-        kappa, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
-        assert kappa == -1.0
+        score, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert score == 0.0
+        assert meta["cohens_kappa"] == -1.0
         assert meta["observed_agreement"] == 0.0
         assert meta["num_disagreements"] == 4
 
-    def test_perfect_disagreement_is_the_unparsable_sentinel(self):
-        # Perfect disagreement is a real measurement, but its value is
-        # exactly the UNPARSABLE_SCORE sentinel (-1.0), so the Metric,
-        # record, leaderboard, and guardrail paths read it as a judge
-        # failure and leave it out. Pin that collision here so it stays
-        # visible until the sentinel handling learns to tell the two
-        # apart; the raw value stays in meta under cohens_kappa.
+    def test_perfect_disagreement_rescales_off_the_sentinel(self):
+        # Perfect disagreement is a real measurement, but its raw kappa
+        # is exactly the UNPARSABLE_SCORE sentinel (-1.0). The returned
+        # score is rescaled to 0.0, so the Metric, record, leaderboard,
+        # and guardrail paths no longer read it as a judge failure;
+        # the raw value stays in meta under cohens_kappa.
         from trulens.core.utils import constants as constants_utils
 
-        kappa, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
-        assert kappa == constants_utils.UNPARSABLE_SCORE
-        assert constants_utils.is_unparsable_score(kappa)
+        score, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert score == 0.0
+        assert not constants_utils.is_unparsable_score(score)
         assert meta["cohens_kappa"] == -1.0
 
     def test_worked_example_multiclass(self):
         # Computed by hand: 6 of 10 pairs agree; both marginals are
         # (4, 4, 2) over (x, y, z), so expected agreement is
-        # (16 + 16 + 4) / 100 = 0.36 and kappa = 0.24 / 0.64 = 0.375.
+        # (16 + 16 + 4) / 100 = 0.36 and kappa = 0.24 / 0.64 = 0.375,
+        # rescaled to (0.375 + 1.0) / 2.0 = 0.6875.
         ratings_a = ["x", "x", "x", "x", "y", "y", "y", "y", "z", "z"]
         ratings_b = ["x", "x", "x", "y", "x", "y", "y", "z", "y", "z"]
-        kappa, meta = judge_agreement(ratings_a, ratings_b)
-        assert kappa == pytest.approx(0.375)
+        score, meta = judge_agreement(ratings_a, ratings_b)
+        assert score == pytest.approx(0.6875)
+        assert meta["cohens_kappa"] == pytest.approx(0.375)
         assert meta["observed_agreement"] == pytest.approx(0.6)
         assert meta["expected_agreement"] == pytest.approx(0.36)
         assert meta["categories"] == ["x", "y", "z"]
@@ -239,22 +244,29 @@ class TestJudgeAgreement:
             ([1, 1, 0, 0, 1, 0], [1, 0, 0, 1, 1, 0]),
         ]
         for ratings_a, ratings_b in cases:
-            kappa, _ = judge_agreement(ratings_a, ratings_b)
-            assert kappa == pytest.approx(
+            score, meta = judge_agreement(ratings_a, ratings_b)
+            # The scikit-learn parity check runs against the raw kappa
+            # in meta; the returned score is the rescaled value.
+            assert meta["cohens_kappa"] == pytest.approx(
                 cohen_kappa_score(ratings_a, ratings_b)
+            )
+            assert score == pytest.approx(
+                (cohen_kappa_score(ratings_a, ratings_b) + 1.0) / 2.0
             )
 
     def test_constant_same_category_is_perfect_agreement(self):
         # The agreement expected by chance is 1.0, so kappa is formally
         # undefined (scikit-learn returns NaN); the documented
         # convention here is 1.0, as the raters agreed on every item.
-        kappa, meta = judge_agreement([1, 1, 1], [1, 1, 1])
-        assert kappa == 1.0
+        score, meta = judge_agreement([1, 1, 1], [1, 1, 1])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
         assert meta["expected_agreement"] == 1.0
 
     def test_constant_different_categories(self):
-        kappa, meta = judge_agreement([0, 0, 0], [1, 1, 1])
-        assert kappa == 0.0
+        score, meta = judge_agreement([0, 0, 0], [1, 1, 1])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
         assert meta["observed_agreement"] == 0.0
         assert meta["expected_agreement"] == 0.0
 
@@ -263,12 +275,14 @@ class TestJudgeAgreement:
         # different categories, so no agreement is counted here even
         # though the values are close, and a three point scale keeps
         # all three categories when the raters agree on every item.
-        kappa, meta = judge_agreement([0.9, 0.2], [1.0, 0.0])
-        assert kappa == 0.0
+        score, meta = judge_agreement([0.9, 0.2], [1.0, 0.0])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
         assert meta["observed_agreement"] == 0.0
         assert meta["categories"] == [0.9, 0.2, 1.0, 0.0]
-        kappa, meta = judge_agreement([0.0, 0.5, 1.0], [0.0, 0.5, 1.0])
-        assert kappa == 1.0
+        score, meta = judge_agreement([0.0, 0.5, 1.0], [0.0, 0.5, 1.0])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
         assert meta["categories"] == [0.0, 0.5, 1.0]
 
     def test_mismatched_lengths_raise(self):
@@ -299,25 +313,29 @@ class TestJudgeAgreement:
 
     def test_numpy_array_and_generator_inputs(self):
         np = pytest.importorskip("numpy")
-        kappa, meta = judge_agreement(
+        score, meta = judge_agreement(
             np.array([1, 0, 1, 1]), iter([1, 0, 0, 1])
         )
-        assert kappa == pytest.approx(0.5)
+        assert score == pytest.approx(0.75)
+        assert meta["cohens_kappa"] == pytest.approx(0.5)
         assert meta["num_ratings"] == 4
 
     def test_category_used_by_one_rater_only(self):
-        kappa, meta = judge_agreement([1, 1], [1, 2])
-        assert kappa == 0.0
+        score, meta = judge_agreement([1, 1], [1, 2])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
         assert meta["categories"] == [1, 2]
         assert meta["confusion"][2] == {1: 0, 2: 0}
         assert meta["confusion"][1] == {1: 1, 2: 1}
 
     def test_tuple_and_pandas_series_inputs(self):
         pd = pytest.importorskip("pandas")
-        kappa, meta = judge_agreement((1, 0, 1), pd.Series([1, 0, 0]))
+        score, meta = judge_agreement((1, 0, 1), pd.Series([1, 0, 0]))
         # Computed by hand: observed agreement 2/3; marginals (2, 1) and
-        # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4.
-        assert kappa == pytest.approx(0.4)
+        # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4,
+        # rescaled to 0.7.
+        assert score == pytest.approx(0.7)
+        assert meta["cohens_kappa"] == pytest.approx(0.4)
         assert meta["num_ratings"] == 3
 
     def test_none_label_raises(self):
