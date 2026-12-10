@@ -167,6 +167,23 @@ def _interpolate_content(content: Any, values: Dict[str, Any]) -> Any:
     return content
 
 
+def _ordered_messages_json(messages: Sequence[Dict[str, Any]]) -> str:
+    """Encode role and content message dicts as one JSON string for hashing.
+
+    `json_utils.obj_id_of_obj` hashes lists without regard to order, so a hash
+    over the message strings alone cannot tell which message or block holds
+    which string. Hashing this string as well keeps that order.
+    """
+
+    return json.dumps(
+        messages,
+        default=str,
+        ensure_ascii=False,
+        indent=None,
+        sort_keys=True,
+    )
+
+
 class Prompt(serial_utils.SerialModel, Hashable):
     """The stable identity of a reusable prompt.
 
@@ -371,16 +388,10 @@ class PromptVersion(serial_utils.SerialModel, Hashable):
                 # that are not strings, such as an image URL. Hash the messages
                 # as one ordered JSON string so that reordered messages or
                 # blocks, and changed nested values, make a new version.
-                identity["messages"] = json.dumps(
-                    [
-                        {"role": message.role.value, "content": message.content}
-                        for message in parsed_messages
-                    ],
-                    default=str,
-                    ensure_ascii=False,
-                    indent=None,
-                    sort_keys=True,
-                )
+                identity["messages"] = _ordered_messages_json([
+                    {"role": message.role.value, "content": message.content}
+                    for message in parsed_messages
+                ])
             version_id = json_utils.obj_id_of_obj(
                 identity, prefix="prompt_version"
             )
@@ -581,6 +592,15 @@ class ResolvedPrompt(serial_utils.SerialModel):
                 for string in _content_strings(message["content"])
             ]
 
+        rendered_identity: Dict[str, Any] = {
+            "prompt_type": self.version.prompt_type.value,
+            "content": content,
+        }
+        if messages is not None:
+            # As for the version id: without the ordered messages, values
+            # swapped between messages or blocks hash the same.
+            rendered_identity["messages"] = _ordered_messages_json(messages)
+
         return RenderedPrompt(
             prompt_id=self.prompt.prompt_id,
             slug=self.prompt.slug,
@@ -592,11 +612,7 @@ class ResolvedPrompt(serial_utils.SerialModel):
             model_args=self.model_args(model_overrides),
             response_format=self.version.response_format,
             rendered_content_hash=json_utils.obj_id_of_obj(
-                {
-                    "prompt_type": self.version.prompt_type.value,
-                    "content": content,
-                },
-                prefix="rendered",
+                rendered_identity, prefix="rendered"
             ),
         )
 
