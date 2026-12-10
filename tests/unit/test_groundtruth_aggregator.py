@@ -524,6 +524,18 @@ class TestGroundTruthAggregator(TestCase):
             )
 
     @pytest.mark.optional
+    def test_cohens_kappa_preserves_multiclass_ids(self):
+        # Both raters use each class twice. They agree on two of six
+        # examples, exactly the agreement expected by chance (kappa = 0).
+        for label_type in (int, float):
+            for score_type in (int, float):
+                with self.subTest(label_type=label_type, score_type=score_type):
+                    labels = list(map(label_type, [0, 1, 2, 0, 1, 2]))
+                    scores = list(map(score_type, [0, 2, 1, 0, 2, 1]))
+                    aggregator = GroundTruthAggregator(true_labels=labels)
+                    self.assertAlmostEqual(aggregator.cohens_kappa(scores), 0.0)
+
+    @pytest.mark.optional
     def test_cohens_kappa_does_not_mutate_true_labels(self):
         """Cohen's kappa must not mutate the stored true_labels in place.
 
