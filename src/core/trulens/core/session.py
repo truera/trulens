@@ -1412,12 +1412,15 @@ class TruSession(
     ) -> prompt_schema.Prompt:
         """Create a prompt, or update the metadata of an existing slug.
 
+        When the slug exists, only the metadata that is passed changes. A
+        `name`, `description`, or `tags` left as None keeps its stored value.
+
         Args:
             slug: Stable key such as `support-assistant`.
-            name: Display name. Defaults to the slug.
+            name: Display name. Defaults to the slug for a new prompt.
             prompt_type: `text` or `chat`. Fixed after creation.
             description: Free-text description.
-            tags: Tags for grouping prompts.
+            tags: Tags for grouping prompts. Pass an empty list to clear them.
 
         Returns:
             The stored [Prompt][trulens.core.schema.prompt.Prompt].
