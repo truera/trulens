@@ -180,6 +180,11 @@ def _install(spec: clients.ClientSpec, project: bool, dry_run: bool) -> int:
     configuration = dict(_configuration(spec))
     if "version" in current:
         configuration.pop("version", None)
+    # Replace, rather than add to, the hooks a previous install wrote: the
+    # hook command changes with the Python environment, and the event list
+    # changes between releases, so merging would keep the old entries next
+    # to the new ones and ingest every event more than once.
+    _remove_managed_hooks(current, spec)
     _merge(current, configuration)
     current.setdefault("trulens", {})["managed_by"] = _MARKER
     rendered = json.dumps(current, indent=2) + "\n"
