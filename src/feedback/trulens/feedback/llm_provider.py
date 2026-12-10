@@ -155,6 +155,48 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+# A doubled `{{min_score}}`/`{{max_score}}` is matched first and kept as
+# written; only then is a single-braced placeholder filled. Matching the
+# doubled form as a whole, instead of refusing any placeholder next to a brace,
+# still fills `{max_score}` when JSON-style text closes right after it, as in
+# `{"max": {max_score}}`.
+_SCORE_PLACEHOLDER = re.compile(
+    r"\{\{(?:min_score|max_score)(?::[^{}]*)?\}\}"
+    r"|\{(min_score|max_score)(?::([^{}]*))?\}"
+)
+
+
+def _fill_score_placeholders(
+    criteria: str, min_score: int, max_score: int
+) -> str:
+    """Fill `{min_score}` and `{max_score}` in criteria text.
+
+    An optional format spec is honoured, e.g. `{max_score:02d}`. Every other
+    brace, including user text such as `{user_name}` or `{{min_score}}`, is
+    kept as written.
+
+    Only simple format specs are supported, unlike `str.format`: a conversion
+    field such as `{max_score!r}` is kept as written, and in a nested spec such
+    as `{min_score:{max_score}}` only the inner placeholder is filled.
+
+    Args:
+        criteria: Criteria text, possibly holding user-written text.
+        min_score: Value for `{min_score}`.
+        max_score: Value for `{max_score}`.
+
+    Returns:
+        The criteria text with the two placeholders filled.
+    """
+    values: Dict[str, int] = {"min_score": min_score, "max_score": max_score}
+
+    def fill(match: re.Match[str]) -> str:
+        if match.group(1) is None:  # doubled braces: keep as written
+            return match.group(0)
+        return format(values[match.group(1)], match.group(2) or "")
+
+    return _SCORE_PLACEHOLDER.sub(fill, criteria)
+
+
 _LIST_MARKER = re.compile(r"^\s*\d+[\.)]?\s*$")
 
 
@@ -1621,8 +1663,10 @@ class LLMProvider(core_provider.Provider):
             min_score_val=min_score_val, max_score_val=max_score_val
         )
 
-        criteria = criteria.format(
-            min_score=min_score_val, max_score=max_score_val
+        # Fill only the score placeholders; the criteria may hold user text
+        # with literal braces, which str.format would try to parse.
+        criteria = _fill_score_placeholders(
+            criteria, min_score_val, max_score_val
         )
 
         validated = templates_base.CriteriaOutputSpaceMixin.validate_criteria_and_output_space(
@@ -1678,8 +1722,10 @@ class LLMProvider(core_provider.Provider):
             min_score_val=min_score_val, max_score_val=max_score_val
         )
 
-        criteria = criteria.format(
-            min_score=min_score_val, max_score=max_score_val
+        # Fill only the score placeholders; the criteria may hold user text
+        # with literal braces, which str.format would try to parse.
+        criteria = _fill_score_placeholders(
+            criteria, min_score_val, max_score_val
         )
 
         validated = templates_base.CriteriaOutputSpaceMixin.validate_criteria_and_output_space(
