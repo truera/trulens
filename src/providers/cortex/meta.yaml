@@ -12,7 +12,7 @@ source:
   {% else %}
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/{{ name.replace('-', '_') }}-{{ version }}.tar.gz
   # Get SHA256 from https://pypi.org/project/trulens-providers-cortex/#files
-  sha256: c39135a14e82f932ff3eaefa33ba607dea7717a36eb4a0778160e4861b4d3e6f
+  sha256: f9da72d73d2f1e7a6cefa43a7a0b2b097b46e74bec1288bb1d306e4a86e0ff28
   {% endif %}
 
 build:

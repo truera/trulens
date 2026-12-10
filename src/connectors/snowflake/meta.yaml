@@ -12,7 +12,7 @@ source:
   {% else %}
   url: https://pypi.org/packages/source/{{ name[0] }}/{{ name }}/{{ name.replace('-', '_') }}-{{ version }}.tar.gz
   # Get SHA256 from https://pypi.org/project/trulens-connectors-snowflake/#files
-  sha256: 4510ad3abf6d456dc6591be496ad1441d6b5dc93c55017d11a1f5c71c7964b47
+  sha256: 105e082722f7541bcfaf908d3610b31f75e26a4b6b1d40e9dafde3730c5df45a
   {% endif %}
 
 build:
