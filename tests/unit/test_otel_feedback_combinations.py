@@ -1,5 +1,7 @@
 """Tests for FeedbackCombinations handling in OTEL feedback computation."""
 
+import contextlib
+from unittest import mock
 from unittest.mock import patch
 
 import pandas as pd
@@ -134,3 +136,195 @@ def test_validate_unflattened_inputs_zip_keeps_paired_inputs() -> None:
         combinations=feedback_schema.FeedbackCombinations.ZIP,
     )
     assert list(validated) == [(RECORD_ID, None)]
+
+
+def _pair_ok(question, answer):
+    # 1.0 only when the answer belongs to its question.
+    return 1.0 if answer.startswith(question) else 0.0
+
+
+def _call_with_list_inputs(
+    inputs: dict,
+    combinations: feedback_schema.FeedbackCombinations,
+) -> tuple[list[dict], float]:
+    """Run _call_feedback_function with span recording stubbed out.
+
+    Returns the kwargs of every judge call and the aggregated score.
+    """
+    calls = []
+
+    def judge(question, answer):
+        calls.append({"question": question, "answer": answer})
+        return _pair_ok(question, answer)
+
+    metric = Metric(implementation=judge, name="pair_ok")
+
+    @contextlib.contextmanager
+    def fake_recording_context(*args, **kwargs):
+        yield mock.MagicMock()
+
+    with (
+        patch.object(
+            computer,
+            "OtelFeedbackComputationRecordingContext",
+            fake_recording_context,
+        ),
+        patch.object(
+            computer,
+            "_call_feedback_function_under_eval_span",
+            side_effect=lambda f, kwargs, *args, **kw: float(f(**kwargs)),
+        ),
+    ):
+        score = computer._call_feedback_function(
+            "pair_ok",
+            metric,
+            True,
+            None,
+            inputs,
+            "app",
+            "v1",
+            "app_id",
+            "run",
+            "input_id",
+            RECORD_ID,
+            combinations=combinations,
+        )
+    return calls, score
+
+
+def _list_input(values: list) -> FeedbackFunctionInput:
+    return FeedbackFunctionInput(value=values, collect_list=False)
+
+
+def test_zip_pairs_list_values_within_one_call() -> None:
+    calls, score = _call_with_list_inputs(
+        {
+            "question": _list_input(["q1", "q2", "q3"]),
+            "answer": _list_input(["q1-a", "q2-a", "q3-a"]),
+        },
+        feedback_schema.FeedbackCombinations.ZIP,
+    )
+    assert calls == [
+        {"question": "q1", "answer": "q1-a"},
+        {"question": "q2", "answer": "q2-a"},
+        {"question": "q3", "answer": "q3-a"},
+    ]
+    assert score == 1.0
+
+
+def test_zip_list_values_truncate_to_the_shortest_list() -> None:
+    calls, score = _call_with_list_inputs(
+        {
+            "question": _list_input(["q1", "q2", "q3"]),
+            "answer": _list_input(["q1-a", "q2-a"]),
+        },
+        feedback_schema.FeedbackCombinations.ZIP,
+    )
+    assert calls == [
+        {"question": "q1", "answer": "q1-a"},
+        {"question": "q2", "answer": "q2-a"},
+    ]
+    assert score == 1.0
+
+
+def test_zip_passes_single_values_to_every_call() -> None:
+    calls, score = _call_with_list_inputs(
+        {
+            "question": FeedbackFunctionInput(value="q1"),
+            "answer": _list_input(["q1-a", "q2-a", "q1-b"]),
+        },
+        feedback_schema.FeedbackCombinations.ZIP,
+    )
+    assert calls == [
+        {"question": "q1", "answer": "q1-a"},
+        {"question": "q1", "answer": "q2-a"},
+        {"question": "q1", "answer": "q1-b"},
+    ]
+    assert score == 2 / 3
+
+
+def test_zip_with_a_single_value_is_not_aggregated() -> None:
+    calls, score = _call_with_list_inputs(
+        {
+            "question": FeedbackFunctionInput(value="q1"),
+            "answer": FeedbackFunctionInput(value="q1-a"),
+        },
+        feedback_schema.FeedbackCombinations.ZIP,
+    )
+    assert calls == [{"question": "q1", "answer": "q1-a"}]
+    assert score == 1.0
+
+
+def test_product_still_crosses_list_values_within_one_call() -> None:
+    calls, score = _call_with_list_inputs(
+        {
+            "question": _list_input(["q1", "q2", "q3"]),
+            "answer": _list_input(["q1-a", "q2-a", "q3-a"]),
+        },
+        feedback_schema.FeedbackCombinations.PRODUCT,
+    )
+    assert len(calls) == 9
+    assert score == 1 / 3
+
+
+def test_span_group_computation_passes_zip_to_each_call() -> None:
+    function_name = "my_app.generate_pairs"
+    metric = Metric(
+        implementation=_pair_ok,
+        name="pair_ok",
+        selectors={
+            "question": Selector(
+                function_name=function_name,
+                span_attribute="custom.questions",
+                collect_list=False,
+            ),
+            "answer": Selector(
+                function_name=function_name,
+                span_attribute="custom.answers",
+                collect_list=False,
+            ),
+        },
+    ).aggregate(combinations=feedback_schema.FeedbackCombinations.ZIP)
+
+    def event(span_id, parent_id, name, attributes):
+        return {
+            "record_attributes": {
+                SpanAttributes.RECORD_ID: RECORD_ID,
+                **attributes,
+            },
+            "resource_attributes": {},
+            "trace": {"span_id": span_id, "parent_id": parent_id},
+            "record": {"name": name, "events": []},
+        }
+
+    events = pd.DataFrame([
+        event(
+            "root",
+            "",
+            "root",
+            {
+                SpanAttributes.SPAN_TYPE: SpanAttributes.SpanType.RECORD_ROOT,
+                SpanAttributes.INPUT_ID: "input1",
+            },
+        ),
+        event(
+            "span1",
+            "root",
+            function_name,
+            {
+                SpanAttributes.CALL.FUNCTION: function_name,
+                "custom.questions": ["q1", "q2", "q3"],
+                "custom.answers": ["q1-a", "q2-a", "q3-a"],
+            },
+        ),
+    ])
+    received = []
+
+    def fake_call(*args, **kwargs):
+        received.append(kwargs.get("combinations"))
+
+    with patch.object(
+        computer, "_call_feedback_function", side_effect=fake_call
+    ):
+        computer.compute_feedback_by_span_group(events, metric)
+    assert received == [feedback_schema.FeedbackCombinations.ZIP]

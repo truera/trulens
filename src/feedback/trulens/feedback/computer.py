@@ -214,6 +214,7 @@ def compute_feedback_by_span_group(
         feedback_aggregator,
         record_id_to_record_root,
         max_workers=max_workers,
+        combinations=combinations,
     )
     if raise_error_on_no_feedbacks_computed:
         _raise_if_no_feedbacks_computed(
@@ -973,6 +974,9 @@ def _run_feedback_on_inputs(
     max_workers: Optional[int] = None,
     record_id_to_conversation_id: Optional[Dict[str, str]] = None,
     raise_worker_errors: bool = False,
+    combinations: feedback_schema.FeedbackCombinations = (
+        feedback_schema.FeedbackCombinations.PRODUCT
+    ),
 ) -> int:
     """Run feedback function on all inputs.
 
@@ -985,6 +989,8 @@ def _run_feedback_on_inputs(
         record_id_to_record_root: Mapping from record_id to record root.
         max_workers: Max threads for parallel per-record evaluation.
             Defaults to the number of inputs.
+        combinations: How list-valued arguments of one call are combined.
+            See `_call_feedback_function`.
 
     Returns:
         Number of feedbacks computed.
@@ -1003,6 +1009,7 @@ def _run_feedback_on_inputs(
             record_id_to_record_root[record_id]["resource_attributes"],
             span_group,
             conversation_id=(record_id_to_conversation_id or {}).get(record_id),
+            combinations=combinations,
         )
 
     workers = max_workers if max_workers is not None else len(flattened_inputs)
@@ -1050,6 +1057,9 @@ def _call_feedback_function_with_record_root_info(
     record_root_resource_attributes: Dict[str, Any],
     span_group: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    combinations: feedback_schema.FeedbackCombinations = (
+        feedback_schema.FeedbackCombinations.PRODUCT
+    ),
 ) -> None:
     """Call feedback function.
 
@@ -1062,6 +1072,8 @@ def _call_feedback_function_with_record_root_info(
         record_root_attributes: Span attributes of record root.
         record_root_resource_attributes: Resource attributes of record root.
         span_group: Span group of the invocation.
+        combinations: How list-valued arguments of one call are combined.
+            See `_call_feedback_function`.
     """
     app_name, app_version, app_id, run_name = DB.extract_app_and_run_info(
         record_root_attributes, record_root_resource_attributes
@@ -1089,6 +1101,7 @@ def _call_feedback_function_with_record_root_info(
         target_record_id,
         span_group,
         conversation_id=conversation_id,
+        combinations=combinations,
     )
 
 
@@ -1106,6 +1119,9 @@ def _call_feedback_function(
     target_record_id: str,
     span_group: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    combinations: feedback_schema.FeedbackCombinations = (
+        feedback_schema.FeedbackCombinations.PRODUCT
+    ),
 ) -> float:
     """Call feedback function.
 
@@ -1122,6 +1138,10 @@ def _call_feedback_function(
         input_id: ID of the input.
         target_record_id: ID of the target record.
         span_group: Span group of the invocation.
+        combinations: How the values of list-valued (`collect_list=False`)
+            arguments are combined: `PRODUCT` takes the cartesian product,
+            `ZIP` pairs them by position and truncates to the shortest list,
+            as Python `zip` does. Other arguments are passed to every call.
 
     Returns:
         The score returned by the feedback function.
@@ -1157,6 +1177,7 @@ def _call_feedback_function(
             )
             expanded_kwargs_inputs = [{}]
             aggregate = False
+            zipped_kwargs = {}
             for k, v in kwarg_inputs.items():
                 if v.span_id is not None:
                     eval_root_span.set_attribute(
@@ -1170,6 +1191,9 @@ def _call_feedback_function(
                     )
                 if isinstance(v.value, list) and not v.collect_list:
                     aggregate = True
+                    if combinations == feedback_schema.FeedbackCombinations.ZIP:
+                        zipped_kwargs[k] = v.value
+                        continue
                     new_expanded_kwargs_inputs = []
                     for curr in expanded_kwargs_inputs:
                         for val in v.value:
@@ -1179,6 +1203,16 @@ def _call_feedback_function(
                 else:
                     for curr in expanded_kwargs_inputs:
                         curr[k] = v.value
+            if zipped_kwargs:
+                # Pair list items by position, as `Metric.aggregate`
+                # documents for ZIP, and pass the other arguments to each.
+                expanded_kwargs_inputs = [
+                    {
+                        **expanded_kwargs_inputs[0],
+                        **dict(zip(zipped_kwargs, vals)),
+                    }
+                    for vals in zip(*zipped_kwargs.values())
+                ]
             res = []
             for i, curr in enumerate(expanded_kwargs_inputs):
                 res.append(
