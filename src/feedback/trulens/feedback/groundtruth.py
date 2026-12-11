@@ -119,7 +119,7 @@ class GroundTruthAgreement(
     ground_truth_imp: Callable | None = pydantic.Field(None, exclude=True)
 
     conversation_id: str | None = None
-    """Optional conversation ID to scope ground truth lookups for memory recall."""
+    """Optional conversation ID for memory recall."""
 
     model_config: ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(
         arbitrary_types_allowed=True
@@ -201,8 +201,13 @@ class GroundTruthAgreement(
                 DB serialization.
 
             conversation_id: Optional conversation ID to scope ground truth
-                lookups. When set, only ground truth entries matching this
-                conversation_id will be considered for memory recall methods.
+                lookups for memory recall. IR metrics accept a separate
+                per-call conversation_id; this instance value does not scope
+                them. Ground truth persisted with add_ground_truth_to_dataset
+                does not retain conversation_id, so conversation-scoped IR
+                metrics require an in-memory list with IDs or a callable.
+                When scoping a callable, it must accept conversation_id as a
+                keyword argument, or a TypeError will be raised.
 
         """
         if provider is None:
@@ -273,10 +278,20 @@ class GroundTruthAgreement(
             return None
 
     def _find_golden_context_chunks_and_scores(
-        self, prompt: str
+        self, prompt: str, conversation_id: str | None = None
     ) -> list[tuple[str, float]] | None:
+        """Look up golden chunks, optionally scoped to one conversation.
+
+        A callable ground truth receives ``conversation_id`` as a keyword when
+        supplied and must accept that keyword. Existing one-argument callables
+        keep their original call when no ID is supplied.
+        """
         if self.ground_truth_imp is not None:
-            return self.ground_truth_imp(prompt)
+            if conversation_id is None:
+                return self.ground_truth_imp(prompt)
+            return self.ground_truth_imp(
+                prompt, conversation_id=conversation_id
+            )
 
         golden_context_chunks = [
             (
@@ -284,8 +299,12 @@ class GroundTruthAgreement(
                 chunk.get("expect_score", 1),
             )
             for qr in self.ground_truth
-            for chunk in qr["expected_chunks"]
             if qr["query"] == prompt
+            and (
+                conversation_id is None
+                or qr.get("conversation_id") == conversation_id
+            )
+            for chunk in qr["expected_chunks"]
         ]
         if golden_context_chunks:
             return golden_context_chunks
@@ -369,6 +388,7 @@ class GroundTruthAgreement(
         retrieved_context_chunks: list[str],
         relevance_scores: Sequence[float] | None = None,
         k: int | None = None,
+        conversation_id: str | None = None,
     ) -> float:
         """
         Compute NDCG@k for a given query and retrieved context chunks.
@@ -378,6 +398,9 @@ class GroundTruthAgreement(
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute NDCG. If None, compute for all retrieved chunks.
+            conversation_id (Optional[str]): Score only ground truth from
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed NDCG@k score.
@@ -390,7 +413,9 @@ class GroundTruthAgreement(
         _validate_k(k)
         # Step 1: Find the ground truth context chunks for the given query
         ground_truth_context_chunks_and_scores = (
-            self._find_golden_context_chunks_and_scores(query)
+            self._find_golden_context_chunks_and_scores(
+                query, conversation_id=conversation_id
+            )
         )
         if ground_truth_context_chunks_and_scores:
             k = k or len(
@@ -468,6 +493,7 @@ class GroundTruthAgreement(
         retrieved_context_chunks: list[str],
         relevance_scores: Sequence[float] | None = None,
         k: int | None = None,
+        conversation_id: str | None = None,
     ) -> float:
         """
         Compute Precision@k for a given query and retrieved context chunks, considering tie handling.
@@ -477,6 +503,9 @@ class GroundTruthAgreement(
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute Precision. If None, compute for all retrieved chunks.
+            conversation_id (Optional[str]): Score only ground truth from
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Precision@k score.
@@ -488,7 +517,9 @@ class GroundTruthAgreement(
         _validate_relevance_scores(retrieved_context_chunks, relevance_scores)
         _validate_k(k)
         ground_truth_context_chunks = (
-            self._find_golden_context_chunks_and_scores(query)
+            self._find_golden_context_chunks_and_scores(
+                query, conversation_id=conversation_id
+            )
         )
         if ground_truth_context_chunks:
             k = k or len(retrieved_context_chunks)
@@ -534,6 +565,7 @@ class GroundTruthAgreement(
         retrieved_context_chunks: list[str],
         relevance_scores: Sequence[float] | None = None,
         k: int | None = None,
+        conversation_id: str | None = None,
     ) -> float:
         """
         Compute Recall@k for a given query and retrieved context chunks, considering tie handling.
@@ -543,6 +575,9 @@ class GroundTruthAgreement(
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             relevance_scores (Optional[List[float]]): Relevance scores for each retrieved chunk.
             k (Optional[int]): Rank position up to which to compute Recall. If None, compute for all retrieved chunks.
+            conversation_id (Optional[str]): Score only ground truth from
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Recall@k score.
@@ -554,7 +589,9 @@ class GroundTruthAgreement(
         _validate_relevance_scores(retrieved_context_chunks, relevance_scores)
         _validate_k(k)
         ground_truth_context_chunks = (
-            self._find_golden_context_chunks_and_scores(query)
+            self._find_golden_context_chunks_and_scores(
+                query, conversation_id=conversation_id
+            )
         )
         if ground_truth_context_chunks:
             k = k or len(retrieved_context_chunks)
@@ -600,6 +637,7 @@ class GroundTruthAgreement(
         query: str,
         retrieved_context_chunks: list[str],
         relevance_scores: Sequence[float] | None = None,
+        conversation_id: str | None = None,
     ) -> float:
         """
         Compute Mean Reciprocal Rank (MRR) for a given query and retrieved context chunks.
@@ -608,6 +646,9 @@ class GroundTruthAgreement(
             query (str): The input query string.
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             relevance_scores: Optional relevance score for each retrieved chunk.
+            conversation_id (Optional[str]): Score only ground truth from
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed MRR score.
@@ -617,7 +658,9 @@ class GroundTruthAgreement(
         """
         _validate_relevance_scores(retrieved_context_chunks, relevance_scores)
         ground_truth_context_chunks = (
-            self._find_golden_context_chunks_and_scores(query)
+            self._find_golden_context_chunks_and_scores(
+                query, conversation_id=conversation_id
+            )
         )
         if ground_truth_context_chunks:
             # Extract the relevant ground truth chunks
@@ -655,6 +698,7 @@ class GroundTruthAgreement(
         query: str,
         retrieved_context_chunks: list[str],
         k: int | None = None,
+        conversation_id: str | None = None,
     ) -> float:
         """
         Compute IR Hit Rate (Hit Rate@k) for a given query and retrieved context chunks.
@@ -663,6 +707,9 @@ class GroundTruthAgreement(
             query (str): The input query string.
             retrieved_context_chunks (List[str]): List of retrieved context chunks.
             k (Optional[int]): Rank position up to which to compute Hit Rate. If None, compute for all retrieved chunks.
+            conversation_id (Optional[str]): Score only ground truth from
+                this conversation. If None, use all rows matching the
+                query, regardless of the instance conversation_id.
 
         Returns:
             float: Computed Hit Rate@k score.
@@ -672,7 +719,9 @@ class GroundTruthAgreement(
         """
         _validate_k(k)
         ground_truth_context_chunks = (
-            self._find_golden_context_chunks_and_scores(query)
+            self._find_golden_context_chunks_and_scores(
+                query, conversation_id=conversation_id
+            )
         )
         if ground_truth_context_chunks:
             k = k or len(retrieved_context_chunks)
