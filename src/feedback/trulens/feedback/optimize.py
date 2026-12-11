@@ -243,6 +243,7 @@ class FewShotOptimizer:
         selected: list[LabeledExample] = []
         remaining = list(enumerate(self.candidates))
         candidate_scores: dict[int, float] = {}
+        selected_score: float | None = None
 
         for round_num in range(min(self.n_examples, len(self.candidates))):
             best_idx: int | None = None
@@ -279,7 +280,7 @@ class FewShotOptimizer:
                     best_score = score
                     best_idx = orig_idx
 
-            if best_idx is None:
+            if best_idx is None or best_score is None:
                 logger.warning(
                     "Round %d: no candidate improved metric '%s' — stopping early.",
                     round_num + 1,
@@ -287,8 +288,21 @@ class FewShotOptimizer:
                 )
                 break
 
+            if selected_score is not None and best_score <= selected_score:
+                logger.info(
+                    "Round %d: best candidate (%s=%.4f) does not improve the "
+                    "selected set (%s=%.4f) — stopping early.",
+                    round_num + 1,
+                    self.metric,
+                    best_score,
+                    self.metric,
+                    selected_score,
+                )
+                break
+
             chosen = self.candidates[best_idx]
             selected.append(chosen)
+            selected_score = best_score
             remaining = [(i, c) for i, c in remaining if i != best_idx]
             logger.info(
                 "Round %d: selected candidate %d (%s=%.4f).",
