@@ -198,6 +198,51 @@ provider = OrcaRouter(
 )
 ```
 
+### Using Nodecode
+
+[Nodecode](https://nodecode.ai/docs/cyber) is a paid self-serve
+OpenAI-compatible inference API operated by Foresight Labs (based in the EU)
+with memory-only zero data retention, serving `nodecode-cyber-v1` (1M context
+window and prefix caching) over Chat Completions and the Responses API.
+
+Instead of pointing the OpenAI provider at the base URL manually, you can use
+the dedicated [Nodecode provider][trulens.providers.nodecode.Nodecode] from
+`trulens-providers-nodecode`. It preconfigures `https://api.nodecode.ai/v1`,
+reads `NODECODE_API_KEY` (keys prefixed `sk-nc-`), defaults `model_engine` to
+`nodecode-cyber-v1`, and reuses the OpenAI implementation (structured outputs,
+Responses API, and capability probing work out of the box). Note that Nodecode
+does not expose OpenAI's moderation endpoint.
+
+```bash
+pip install trulens-providers-nodecode
+```
+
+```python
+from trulens.providers.nodecode import Nodecode
+
+# Uses NODECODE_API_KEY and the default model nodecode-cyber-v1.
+provider = Nodecode()
+
+# Example feedback call
+score, reasons = provider.relevance_with_cot_reasons(
+    "What is the capital of France?",
+    "Paris is the capital of France.",
+)
+```
+
+You can also override the endpoint and key explicitly:
+
+```python
+import os
+from trulens.providers.nodecode import Nodecode
+
+provider = Nodecode(
+    model_engine="nodecode-cyber-v1",
+    base_url="https://api.nodecode.ai/v1",
+    api_key=os.environ["NODECODE_API_KEY"],
+)
+```
+
 ## Embedding-based Providers
 
 - [Embeddings][trulens.feedback.embeddings.Embeddings]
