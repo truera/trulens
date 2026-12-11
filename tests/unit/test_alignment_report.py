@@ -69,6 +69,23 @@ def test_construction_validation_errors_are_clear() -> None:
         )
 
 
+def test_an_unparsable_reply_is_refused_with_a_hint() -> None:
+    # The report cannot hide a dropped row because it never accepts the -1.0
+    # that marks one, and the message says what that value means.
+    with pytest.raises(ValueError, match="could not be parsed"):
+        AlignmentReport(
+            predicted_scores=[0.2, -1.0, 0.8],
+            true_labels=[0.0, 1.0, 1.0],
+        )
+
+
+def test_another_out_of_range_value_gets_no_unparsable_hint() -> None:
+    with pytest.raises(ValueError) as error:
+        AlignmentReport(predicted_scores=[0.2, 1.5], true_labels=[0.0, 1.0])
+
+    assert "could not be parsed" not in str(error.value)
+
+
 def test_summary_metrics_include_required_metric_names() -> None:
     summary = _report().to_dataframe()["summary"]
     metrics = set(summary["metric"])

@@ -38,6 +38,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+from trulens.core.utils import constants as constants_utils
 from trulens.feedback import groundtruth as feedback_groundtruth
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,19 @@ def _mae(a: np.ndarray, b: np.ndarray) -> float:
     return float(_aggregator(b).mae([float(x) for x in a]))
 
 
+def _parsable_rows(scores: List[np.ndarray]) -> Optional[np.ndarray]:
+    """Mask of the rows on which no judge returned an unparsable reply.
+
+    None when the judges' score lists differ in length, which can't be aligned.
+    """
+    if not scores or len({len(s) for s in scores}) != 1:
+        return None
+    keep = np.ones(len(scores[0]), dtype=bool)
+    for s in scores:
+        keep &= s != constants_utils.UNPARSABLE_SCORE
+    return keep
+
+
 class CrossModelAlignmentReport:
     """Pairwise agreement between judges plus per-judge ground-truth metrics.
 
@@ -92,6 +106,13 @@ class CrossModelAlignmentReport:
             this are reported as interchangeable.
         outlier_mean_spearman: A judge whose mean correlation with the others is
             below this is reported as an outlier.
+
+    Attributes:
+        unparsable: For each judge, how many of its replies could not be parsed
+            into a score (`UNPARSABLE_SCORE`).
+        rows_dropped: How many rows were left out because at least one judge
+            returned an unparsable reply. Every number in the report is
+            computed on the remaining rows, so all judges stay aligned.
     """
 
     def __init__(
@@ -103,20 +124,31 @@ class CrossModelAlignmentReport:
         outlier_mean_spearman: float = OUTLIER_MEAN_SPEARMAN,
     ):
         self.names: List[str] = list(names)
-        self.scores: List[np.ndarray] = [
-            np.asarray(s, dtype=float) for s in scores
-        ]
-        self.n: int = len(self.names)
-        self.expected: Optional[np.ndarray] = (
+        raw = [np.asarray(s, dtype=float) for s in scores]
+        self.unparsable: Dict[str, int] = {
+            name: int(np.sum(s == constants_utils.UNPARSABLE_SCORE))
+            for name, s in zip(self.names, raw)
+        }
+        expected_array = (
             None if expected is None else np.asarray(expected, dtype=float)
         )
+        keep = _parsable_rows(raw)
+        self.rows_dropped: int = 0 if keep is None else int(np.sum(~keep))
+        if keep is not None and self.rows_dropped:
+            raw = [s[keep] for s in raw]
+            if expected_array is not None and len(expected_array) == len(keep):
+                expected_array = expected_array[keep]
+        self.scores: List[np.ndarray] = raw
+        self.n: int = len(self.names)
+        self.expected: Optional[np.ndarray] = expected_array
         self.interchangeable_spearman = interchangeable_spearman
         self.outlier_mean_spearman = outlier_mean_spearman
 
         self.spearman = np.full((self.n, self.n), np.nan)
         self.mean_abs_diff = np.full((self.n, self.n), np.nan)
         self.bias = np.full((self.n, self.n), np.nan)
-        for i in range(self.n):
+        # With no row left there is nothing to compare, so the matrices stay NaN.
+        for i in range(self.n if self._has_rows() else 0):
             for j in range(self.n):
                 self.spearman[i, j] = _spearman(self.scores[i], self.scores[j])
                 self.mean_abs_diff[i, j] = _mae(self.scores[i], self.scores[j])
@@ -124,25 +156,49 @@ class CrossModelAlignmentReport:
                     np.mean(self.scores[i]) - np.mean(self.scores[j])
                 )
 
-    def ground_truth_metrics(self) -> Dict[str, Dict[str, float]]:
-        """Per-judge agreement with the ground truth (mae, spearman, kendall).
+    def _has_rows(self) -> bool:
+        return bool(self.scores) and len(self.scores[0]) > 0
 
-        Empty when no expected scores were provided.
+    def ground_truth_metrics(self) -> Dict[str, Dict[str, float]]:
+        """Per-judge agreement with the ground truth.
+
+        Each judge gets `mae`, `spearman` and `kendall`, computed on the rows
+        every judge answered, and `unparsable`, the number of that judge's
+        replies that could not be parsed. A judge with a high `unparsable` is
+        graded on fewer rows than the others appear to be. Empty when no
+        expected scores were provided.
         """
         if self.expected is None:
             return {}
         out: Dict[str, Dict[str, float]] = {}
         for name, judge_scores in zip(self.names, self.scores):
-            out[name] = {
-                "mae": _mae(judge_scores, self.expected),
-                "spearman": _spearman(judge_scores, self.expected),
-                "kendall": _kendall_tau(judge_scores, self.expected),
-            }
+            if self._has_rows():
+                metrics = {
+                    "mae": _mae(judge_scores, self.expected),
+                    "spearman": _spearman(judge_scores, self.expected),
+                    "kendall": _kendall_tau(judge_scores, self.expected),
+                }
+            else:
+                metrics = {
+                    k: float("nan") for k in ("mae", "spearman", "kendall")
+                }
+            out[name] = {**metrics, "unparsable": self.unparsable[name]}
         return out
 
     def recommendations(self) -> List[str]:
-        """Plain-language notes on interchangeable judges and outliers."""
+        """Plain-language notes on dropped rows, interchangeable judges and outliers."""
         recs: List[str] = []
+        if self.rows_dropped:
+            counts = ", ".join(
+                f"{name}: {count}"
+                for name, count in self.unparsable.items()
+                if count
+            )
+            recs.append(
+                f"{self.rows_dropped} row(s) were left out because a judge "
+                f"returned an unparsable reply ({counts}); every number in this "
+                "report uses the remaining rows."
+            )
         for i in range(self.n):
             for j in range(i + 1, self.n):
                 if self.spearman[i, j] >= self.interchangeable_spearman:
@@ -194,11 +250,14 @@ class CrossModelAlignmentReport:
         if gt:
             lines.append("")
             lines.append("Agreement with ground truth:")
-            lines.append(f"  {'judge':>{width}}   mae  spearman  kendall")
+            lines.append(
+                f"  {'judge':>{width}}   mae  spearman  kendall  unparsable"
+            )
             for name, metric in gt.items():
                 lines.append(
                     f"  {name:>{width}}  {metric['mae']:.3f}  "
-                    f"{metric['spearman']:>7.2f}  {metric['kendall']:>7.2f}"
+                    f"{metric['spearman']:>7.2f}  {metric['kendall']:>7.2f}  "
+                    f"{int(metric['unparsable']):>10d}"
                 )
 
         recs = self.recommendations()

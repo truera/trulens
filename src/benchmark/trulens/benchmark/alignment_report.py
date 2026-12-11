@@ -10,6 +10,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from trulens.core.utils import constants as constants_utils
 from trulens.feedback import groundtruth as feedback_groundtruth
 
 _INVALID_INDEX_LIMIT = 5
@@ -127,9 +128,15 @@ def _coerce_numeric_vector(
     out_of_range = np.flatnonzero((array < 0.0) | (array > 1.0))
     if len(out_of_range) > 0:
         indexes = _format_indexes(out_of_range.tolist())
+        hint = ""
+        if np.any(array[out_of_range] == constants_utils.UNPARSABLE_SCORE):
+            hint = (
+                " A score of -1.0 marks a judge reply that could not be "
+                "parsed; drop those rows before building the report."
+            )
         raise ValueError(
             f"{name} values must be in the [0.0, 1.0] range; out-of-range "
-            f"value(s) at index(es): {indexes}."
+            f"value(s) at index(es): {indexes}.{hint}"
         )
 
     return array
