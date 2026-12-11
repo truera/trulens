@@ -458,6 +458,87 @@ class TestJuryUnparsableScoreSentinel(unittest.TestCase):
             self._evaluate(j)
 
 
+class TestJuryNonFiniteScore(unittest.TestCase):
+    """A juror that returns NaN or an infinity did not produce a score.
+
+    The built-in LLM providers never return one (``_validate_score_range``
+    rejects it), but a custom juror or a non-LLM method can. The
+    guardrails already reject a non-finite score as a failed evaluation, and
+    the jury drops it the same way it drops the ``UNPARSABLE_SCORE`` sentinel.
+    Kept, it reached ``statistics.pstdev`` in the reliability summary, which
+    raised (AttributeError, ValueError or OverflowError, depending on the
+    Python version) and failed the whole jury.
+    """
+
+    def _jury(self, scores, aggregation="mean"):
+        jurors = [_make_provider(f"m{i}", s) for i, s in enumerate(scores)]
+        for juror in jurors:
+            juror.relevance.__signature__ = inspect.signature(_mock_relevance)
+        j = Jury(jurors, method="relevance", aggregation=aggregation)
+        j.__signature__ = inspect.signature(_mock_relevance)
+        return j
+
+    def _evaluate(self, jury) -> tuple[float, dict]:
+        return jury(prompt="x", response="y")
+
+    def test_nan_juror_does_not_vote_in_majority_vote(self):
+        # Two jurors graded and both passed. The NaN jurors must not count as
+        # failing votes, which would outvote them.
+        score, meta = self._evaluate(
+            self._jury(
+                [1.0, 1.0, math.nan, math.nan, math.nan], "majority_vote"
+            )
+        )
+        self.assertEqual(score, 1.0)
+        self.assertEqual(meta["reliability.n_scores"], 2)
+        self.assertEqual(meta["reliability.scores"], [1.0, 1.0])
+
+    def test_nan_juror_is_left_out_of_mean(self):
+        score, meta = self._evaluate(self._jury([0.8, math.nan]))
+        self.assertAlmostEqual(score, 0.8)
+        self.assertEqual(meta["reliability.score_std"], 0.0)
+
+    def test_median_does_not_depend_on_juror_order(self):
+        # statistics.median sorts its input and NaN breaks the sort: on its
+        # own it returns nan, 0.1 or 0.9 for these scores depending on order.
+        for scores in itertools.permutations([0.9, math.nan, 0.1]):
+            with self.subTest(scores=scores):
+                score, _ = self._evaluate(self._jury(list(scores), "median"))
+                self.assertAlmostEqual(score, 0.5)
+
+    def test_infinite_juror_is_left_out(self):
+        for bad in (math.inf, -math.inf):
+            with self.subTest(bad=bad):
+                score, _ = self._evaluate(self._jury([0.4, bad]))
+                self.assertAlmostEqual(score, 0.4)
+
+    def test_nan_carried_in_cot_tuple_is_dropped(self):
+        jurors = [
+            _make_cot_provider("m0", 0.6, "Supporting Evidence: ok"),
+            _make_cot_provider("m1", math.nan, "empty statement"),
+        ]
+        for juror in jurors:
+            juror.relevance.__signature__ = inspect.signature(_mock_relevance)
+        j = Jury(jurors, method="relevance")
+        j.__signature__ = inspect.signature(_mock_relevance)
+        with self.assertLogs("trulens.feedback.jury", level="WARNING") as logs:
+            score, meta = self._evaluate(j)
+        self.assertAlmostEqual(score, 0.6)
+        self.assertNotIn("m1", meta["reason"])
+        self.assertTrue(any("m1" in msg for msg in logs.output), logs.output)
+
+    def test_all_jurors_non_finite_raises(self):
+        with self.assertRaises(RuntimeError):
+            self._evaluate(self._jury([math.nan, math.inf]))
+
+    def test_finite_scores_outside_the_unit_range_still_vote(self):
+        # Control: only non-finite values are dropped. A bottom-of-scale 0.0
+        # and a negative score that is not the sentinel are real verdicts.
+        score, meta = self._evaluate(self._jury([0.0, -0.5, 1.0]))
+        self.assertAlmostEqual(score, 0.5 / 3)
+        self.assertEqual(meta["reliability.n_scores"], 3)
+
+
 class TestJuryReturnFormat(unittest.TestCase):
     """Jury always returns (float, {"reason": ...}) — the _with_cot_reasons convention."""
 
