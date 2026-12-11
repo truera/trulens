@@ -295,3 +295,57 @@ class TestOptimize:
         result = opt.optimize()
         assert isinstance(result, OptimizeResult)
         assert len(result.best_examples) <= 2
+
+    def test_stops_when_a_round_cannot_improve_the_selected_set(self):
+        def judge(value, examples):
+            names = [kwargs["name"] for kwargs, _ in examples]
+            bias = 0.0 if names == ["a"] else 0.3
+            return min(1.0, value + bias)
+
+        for n_examples in (1, 2):
+            result = FewShotOptimizer(
+                feedback_fn=judge,
+                candidates=[
+                    ({"name": "a"}, 3),
+                    ({"name": "b"}, 0),
+                    ({"name": "c"}, 1),
+                ],
+                eval_dataset=[
+                    ({"value": v}, v) for v in (0.0, 0.25, 0.5, 0.75)
+                ],
+                n_examples=n_examples,
+                metric="mae",
+                examples_format="structured",
+                max_workers=1,
+            ).optimize()
+
+            assert [kwargs["name"] for kwargs, _ in result.best_examples] == [
+                "a"
+            ]
+            assert result.metric_score == pytest.approx(1.0)
+
+    def test_still_adds_a_candidate_that_improves_the_selected_set(self):
+        def judge(value, examples):
+            names = [kwargs["name"] for kwargs, _ in examples]
+            bias = 0.0 if names == ["a", "b"] else 0.3
+            return min(1.0, value + bias)
+
+        result = FewShotOptimizer(
+            feedback_fn=judge,
+            candidates=[
+                ({"name": "a"}, 3),
+                ({"name": "b"}, 0),
+                ({"name": "c"}, 1),
+            ],
+            eval_dataset=[({"value": v}, v) for v in (0.0, 0.25, 0.5, 0.75)],
+            n_examples=2,
+            metric="mae",
+            examples_format="structured",
+            max_workers=1,
+        ).optimize()
+
+        assert [kwargs["name"] for kwargs, _ in result.best_examples] == [
+            "a",
+            "b",
+        ]
+        assert result.metric_score == pytest.approx(1.0)
