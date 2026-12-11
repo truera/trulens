@@ -1,11 +1,13 @@
-"""Regression tests: feedback calls on Anthropic and Google record their cost.
+"""Regression tests: feedback calls on Anthropic, Google and LangChain record
+their cost.
 
 Feedback evaluation tallies cost with `Endpoint.track_all_costs_tally`. That
 only creates callbacks for the endpoints listed in `Endpoint.ENDPOINT_SETUPS`,
 and a provider's `handle_wrapped_call` is only reached through the wrapper its
 endpoint installs on the SDK method. `AnthropicEndpoint` and `GoogleEndpoint`
 had neither, so an evaluation backed by either reported zero tokens and zero
-cost (#2870).
+cost (#2870). `LangchainEndpoint` had neither as well, and its
+`handle_wrapped_call` was a stub (#2945).
 
 Each test builds the real endpoint around a real SDK client and runs the SDK
 method the provider calls; only the outgoing request is replaced.
@@ -13,6 +15,8 @@ method the provider calls; only the outgoing request is replaced.
 
 from __future__ import annotations
 
+import inspect
+import os
 import unittest
 from unittest import mock
 
@@ -30,6 +34,22 @@ try:
     from trulens.providers.google import endpoint as google_endpoint
 except Exception:  # pragma: no cover
     google_endpoint = None
+
+try:
+    from langchain_core import messages as lc_messages
+    from langchain_core.language_models import chat_models
+    from langchain_core.language_models import fake_chat_models
+    import litellm
+    from trulens.providers.langchain import provider as langchain_provider
+except Exception:  # pragma: no cover
+    langchain_provider = None
+
+try:
+    import httpx
+    import langchain_openai
+    from trulens.providers.openai import endpoint as openai_endpoint
+except Exception:  # pragma: no cover
+    langchain_openai = None
 
 
 def _expected_cost(price: dict, prompt: int, completion: int) -> float:
@@ -135,6 +155,143 @@ class TestGoogleFeedbackCost(unittest.TestCase):
                 completion=300,
             ),
         )
+
+
+class TestLangchainFeedbackCost(unittest.TestCase):
+    _MODEL = "gpt-4o-mini"
+    _USAGE = {"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500}
+
+    def setUp(self):
+        if langchain_provider is None:
+            self.skipTest("trulens-providers-langchain not available.")
+
+    def _relevance_cost(self, chain):
+        """Tally of one feedback call, as the evaluation tallies it."""
+
+        provider = langchain_provider.Langchain(chain=chain)
+        _, tally = core_endpoint.Endpoint.track_all_costs_tally(
+            provider.relevance, prompt="What is 2+2?", response="4"
+        )
+        return tally()
+
+    def _reply_with_usage(self):
+        return lc_messages.AIMessage(
+            content="3",
+            usage_metadata=self._USAGE,
+            response_metadata={"model_name": self._MODEL},
+        )
+
+    def test_feedback_call_records_tokens_and_cost(self):
+        chain = fake_chat_models.GenericFakeChatModel(
+            messages=iter([self._reply_with_usage()])
+        )
+
+        cost = self._relevance_cost(chain)
+
+        self.assertEqual(cost.n_requests, 1)
+        self.assertEqual(cost.n_tokens, 1500)
+        self.assertEqual(cost.n_prompt_tokens, 1200)
+        self.assertEqual(cost.n_completion_tokens, 300)
+        self.assertAlmostEqual(
+            cost.cost,
+            _expected_cost(
+                litellm.model_cost[self._MODEL], prompt=1200, completion=300
+            ),
+        )
+
+    def test_usage_in_response_metadata_is_recorded(self):
+        # Older integrations report OpenAI-style counts in `response_metadata`.
+        reply = lc_messages.AIMessage(
+            content="3",
+            response_metadata={
+                "model_name": self._MODEL,
+                "token_usage": {
+                    "prompt_tokens": 1200,
+                    "completion_tokens": 300,
+                    "total_tokens": 1500,
+                },
+            },
+        )
+
+        cost = self._relevance_cost(
+            fake_chat_models.GenericFakeChatModel(messages=iter([reply]))
+        )
+
+        self.assertEqual(cost.n_tokens, 1500)
+        self.assertEqual(cost.n_prompt_tokens, 1200)
+        self.assertEqual(cost.n_completion_tokens, 300)
+
+    def test_invoke_defined_on_model_class_is_tracked(self):
+        # TruChain sets its own `invoke`, wrapping the original method, on the
+        # classes of an app's models. A model of such a class never reaches
+        # `BaseChatModel.invoke`.
+        class _Model(fake_chat_models.GenericFakeChatModel):
+            invoke = inspect.unwrap(chat_models.BaseChatModel.invoke)
+
+        cost = self._relevance_cost(
+            _Model(messages=iter([self._reply_with_usage()]))
+        )
+
+        self.assertEqual(cost.n_requests, 1)
+        self.assertEqual(cost.n_tokens, 1500)
+
+    def test_call_without_usage_is_not_recorded(self):
+        # Recording a request with zero tokens would make it look free.
+        chain = fake_chat_models.GenericFakeChatModel(
+            messages=iter([lc_messages.AIMessage(content="3")])
+        )
+
+        cost = self._relevance_cost(chain)
+
+        self.assertEqual(cost.n_requests, 0)
+        self.assertEqual(cost.cost, 0.0)
+
+    def test_call_recorded_by_openai_endpoint_is_not_counted_again(self):
+        if langchain_openai is None:
+            self.skipTest("langchain-openai not available.")
+
+        completion = {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": self._MODEL,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "3"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "total_tokens": 1500,
+            },
+        }
+        chain = langchain_openai.ChatOpenAI(
+            model=self._MODEL,
+            api_key="test-key",
+            http_client=httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(200, json=completion)
+                )
+            ),
+        )
+        provider = langchain_provider.Langchain(chain=chain)
+
+        # `track_all_costs` creates its OpenAI endpoint from the environment
+        # key, and that endpoint records the SDK request `ChatOpenAI` makes.
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            _, callbacks = core_endpoint.Endpoint.track_all_costs(
+                provider.relevance, prompt="What is 2+2?", response="4"
+            )
+
+        recorded = {
+            type(callback): callback.cost.n_tokens
+            for callback in callbacks
+            if callback.cost.n_tokens
+        }
+        self.assertEqual(recorded, {openai_endpoint.OpenAICallback: 1500})
 
 
 if __name__ == "__main__":
