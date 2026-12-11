@@ -183,6 +183,11 @@ class Endpoint(
             class_name="GoogleEndpoint",
         ),
         EndpointSetup(
+            arg_flag="with_langchain",
+            module_name="trulens.providers.langchain.endpoint",
+            class_name="LangchainEndpoint",
+        ),
+        EndpointSetup(
             arg_flag="with_dummy",
             module_name="trulens.feedback.dummy.endpoint",
             class_name="DummyEndpoint",
@@ -529,6 +534,7 @@ class Endpoint(
         with_cortex: bool = True,
         with_anthropic: bool = True,
         with_google: bool = True,
+        with_langchain: bool = True,
         with_dummy: bool = True,
         **kwargs,
     ) -> Tuple[T, Sequence[EndpointCallback]]:
@@ -601,6 +607,7 @@ class Endpoint(
         with_cortex: bool = True,
         with_anthropic: bool = True,
         with_google: bool = True,
+        with_langchain: bool = True,
         with_dummy: bool = True,
         **kwargs,
     ) -> Tuple[T, python_utils.Thunk[base_schema.Cost]]:
@@ -625,6 +632,7 @@ class Endpoint(
             with_cortex=with_cortex,
             with_anthropic=with_anthropic,
             with_google=with_google,
+            with_langchain=with_langchain,
             with_dummy=with_dummy,
             **kwargs,
         )
