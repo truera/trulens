@@ -456,6 +456,29 @@ class TestLangChainInstrumentation(OtelTestCase):
 
         self.assertEqual(output, "Part 1 Part 2 Part 3")
 
+    def test_main_output_of_streamed_chunks_is_the_whole_answer(self):
+        """`stream`/`astream` hand `main_output` the consumed chunks; the
+        record output is all of them added up, not the last one."""
+        tru_chain = TruChain(
+            RunnablePassthrough(), app_name="test", app_version="v1"
+        )
+        streamed = {
+            "strings": ["The", " capital", " is", " Paris", "."],
+            "message chunks": [
+                AIMessageChunk(content=""),
+                AIMessageChunk(content="The capital"),
+                AIMessageChunk(content=" is Paris."),
+                AIMessageChunk(content=""),
+            ],
+        }
+        for method in (RunnablePassthrough.stream, RunnablePassthrough.astream):
+            for kind, chunks in streamed.items():
+                with self.subTest(method=method.__name__, chunks=kind):
+                    output = tru_chain.main_output(
+                        func=method, sig=None, bindings=None, ret=chunks
+                    )
+                    self.assertEqual(output, "The capital is Paris.")
+
     def test_context_manager_record_id_with_otel_ctx(self):
         """Test 5a: CreateSpanFunctionCallContextManager creates record_id."""
         # Set up context with a recording
