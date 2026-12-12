@@ -155,6 +155,30 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+# A sentence ending in Chinese or Japanese full-width punctuation, with any
+# closing quotes or brackets after it, or the unterminated text at the end.
+_CJK_SENTENCE = re.compile(r"[^。！？]*[。！？]+[」』）”’]*|[^。！？]+$")
+
+
+def _split_sentences(statement: str) -> List[str]:
+    """Split a statement into sentences for groundedness.
+
+    NLTK's Punkt splitter only ends a sentence at ASCII punctuation followed by
+    whitespace, so Chinese and Japanese text, which ends sentences with `。`,
+    `！` or `？` and no space, came back as a single sentence. Each Punkt
+    sentence is therefore also split after full-width sentence-final
+    punctuation. Text without it is returned as Punkt split it.
+    """
+    sentences = []
+    for sentence in sent_tokenize(statement):
+        sentences.extend(
+            part.strip()
+            for part in _CJK_SENTENCE.findall(sentence)
+            if part.strip()
+        )
+    return sentences
+
+
 _LIST_MARKER = re.compile(r"^\s*\d+[\.)]?\s*$")
 
 
@@ -3613,7 +3637,7 @@ class LLMProvider(core_provider.Provider):
 
         if use_sent_tokenize:
             nltk.download("punkt_tab", quiet=True)
-            hypotheses = sent_tokenize(statement)
+            hypotheses = _split_sentences(statement)
         else:
             llm_messages = [
                 {
@@ -3813,7 +3837,7 @@ class LLMProvider(core_provider.Provider):
         assert self.endpoint is not None, "Endpoint is not set."
         if use_sent_tokenize:
             nltk.download("punkt_tab", quiet=True)
-            hypotheses = sent_tokenize(statement)
+            hypotheses = _split_sentences(statement)
         else:
             llm_messages = [
                 {
