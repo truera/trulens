@@ -45,8 +45,26 @@ def punkt_without_cjk(monkeypatch):
         ),
         (
             "他说：“好。”然后走了。最后一句没有句号",
-            ["他说：“好。”", "然后走了。", "最后一句没有句号"],
+            ["他说：“好。”然后走了。", "最后一句没有句号"],
         ),
+        # Punctuation inside a quoted title or quoted speech does not end
+        # the sentence.
+        (
+            "影片《你好吗？》于去年上映。它获得了奖项。",
+            ["影片《你好吗？》于去年上映。", "它获得了奖项。"],
+        ),
+        (
+            "彼は「本当？」と聞いた。私は「はい。」と答えた。",
+            ["彼は「本当？」と聞いた。", "私は「はい。」と答えた。"],
+        ),
+        (
+            "「行こう。」「うん。」",
+            ["「行こう。」「うん。」"],
+        ),
+        # A closing mark right after the punctuation stays with its sentence,
+        # also when its opening mark was in an earlier Punkt sentence.
+        ("好了。」然后走了。", ["好了。」", "然后走了。"]),
+        ("真的吗？！我不信。", ["真的吗？！", "我不信。"]),
         ("The sky is blue.", ["The sky is blue."]),
         ("", []),
     ],

@@ -155,27 +155,55 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
-# A sentence ending in Chinese or Japanese full-width punctuation, with any
-# closing quotes or brackets after it, or the unterminated text at the end.
-_CJK_SENTENCE = re.compile(r"[^。！？]*[。！？]+[」』）”’]*|[^。！？]+$")
+_CJK_SENTENCE_END = "。！？"
+_CJK_OPENING_MARKS = "「『（《〈【〔“‘"
+_CJK_CLOSING_MARKS = "」』）》〉】〕”’"
 
 
-def _split_sentences(statement: str) -> List[str]:
+def _split_cjk_sentences(text: str) -> list[str]:
+    """Split text after Chinese and Japanese full-width sentence-final
+    punctuation that is not inside quotes or brackets.
+
+    `。`, `！` and `？` inside an open `「『（《〈【〔“‘` pair belong to a quoted
+    title or quoted speech (`影片《你好吗？》于去年上映。`,
+    `彼は「本当？」と聞いた。`), so they do not end the sentence. Closing marks
+    right after the punctuation stay with the sentence it ends.
+    """
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        index += 1
+        if char in _CJK_OPENING_MARKS:
+            depth += 1
+        elif char in _CJK_CLOSING_MARKS:
+            depth = max(depth - 1, 0)
+        elif char in _CJK_SENTENCE_END and depth == 0:
+            while index < len(text) and text[index] in _CJK_SENTENCE_END:
+                index += 1
+            while index < len(text) and text[index] in _CJK_CLOSING_MARKS:
+                index += 1
+            parts.append(text[start:index])
+            start = index
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _split_sentences(statement: str) -> list[str]:
     """Split a statement into sentences for groundedness.
 
     NLTK's Punkt splitter only ends a sentence at ASCII punctuation followed by
     whitespace, so Chinese and Japanese text, which ends sentences with `。`,
     `！` or `？` and no space, came back as a single sentence. Each Punkt
     sentence is therefore also split after full-width sentence-final
-    punctuation. Text without it is returned as Punkt split it.
+    punctuation outside quotes and brackets. Text without it is returned as
+    Punkt split it.
     """
-    sentences = []
+    sentences: list[str] = []
     for sentence in sent_tokenize(statement):
-        sentences.extend(
-            part.strip()
-            for part in _CJK_SENTENCE.findall(sentence)
-            if part.strip()
-        )
+        sentences.extend(_split_cjk_sentences(sentence))
     return sentences
 
 
