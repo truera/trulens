@@ -63,3 +63,11 @@ some derive from [LLMProvider][trulens.feedback.llm_provider.LLMProvider].
     ```bash
     pip install trulens-providers-ollama
     ```
+
+- [Nodecode][trulens.providers.nodecode.provider.Nodecode] in package
+  `trulens-providers-nodecode`. Runs feedback functions against the
+  [Nodecode](https://nodecode.ai/docs/cyber) OpenAI-compatible API.
+
+    ```bash
+    pip install trulens-providers-nodecode
+    ```
