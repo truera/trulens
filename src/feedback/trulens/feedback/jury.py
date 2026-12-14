@@ -74,7 +74,9 @@ class Jury:
     :class:`~trulens.feedback.generated.ParseError` when its judge reply
     carried no parseable score) *or* when it returns
     :data:`~trulens.feedback.llm_provider.UNPARSABLE_SCORE` (``-1.0``), as a
-    custom juror or an aggregating metric may. Either way it gets no vote. Only a jury with no surviving juror raises.
+    custom juror or an aggregating metric may, or a non-finite score (NaN or
+    an infinity). Either way it gets no vote. Only a jury with no surviving
+    juror raises.
 
     Args:
         jurors: Non-empty list of ``LLMProvider`` instances.
@@ -298,6 +300,20 @@ class Jury:
                             self._juror_names[idx],
                             idx,
                             llm_provider.UNPARSABLE_SCORE,
+                        )
+                        continue
+                    if not math.isfinite(score):
+                        # NaN or an infinity is not a verdict either (a
+                        # custom juror or a non-LLM method can return one).
+                        # Kept, it makes statistics.pstdev raise in the
+                        # reliability summary, and the mean and median
+                        # meaningless, so it gets no vote.
+                        logger.warning(
+                            "Juror %r (index %d) returned a non-finite score "
+                            "(%s); its vote is dropped.",
+                            self._juror_names[idx],
+                            idx,
+                            score,
                         )
                         continue
                     results[idx] = (score, reason)
