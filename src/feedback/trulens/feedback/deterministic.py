@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 __all__ = [
     "DEFAULT_FALLBACK_PHRASES",
     "conversation_repetition",
+    "judge_agreement",
 ]
 
 
@@ -279,3 +281,247 @@ def conversation_repetition(
         "num_assistant_turns": len(replies),
     }
     return (round(1.0 - worst_score, 4), meta)
+
+
+def _is_missing_rating(label: Any) -> bool:
+    """True when `label` is a missing rating rather than a category.
+
+    A rating is missing when it is None (the value TruLens records
+    for an evaluation that failed, was skipped, or has not run) or
+    when it is a value that is not a number, in any spelling its
+    container carries. NaN is not equal to itself, so the test of
+    inequality with itself catches float, NumPy, and Decimal NaNs
+    and pandas NaT at every width; a comparison that returns a
+    missing marker that is not a boolean (pandas NA) counts as
+    missing too. Ordinary labels, strings included, are equal to
+    themselves and never missing.
+    """
+    if label is None:
+        return True
+    if isinstance(label, float) and math.isnan(label):
+        return True
+    try:
+        unequal = label != label
+    except Exception:
+        return False
+    if isinstance(unequal, bool):
+        return unequal
+    try:
+        return bool(unequal)
+    except Exception:
+        return True
+
+
+def _validate_rating_pair(
+    ratings_a: Sequence[Any], ratings_b: Sequence[Any]
+) -> Tuple[List[Any], List[Any]]:
+    """Materialize a pair of rating sequences as lists, or raise.
+
+    Pairing is positional, so both inputs must be ordered sequences of
+    the same length, and that length must not be zero. Sets and
+    frozensets have no pairing order, a mapping's keys are not a
+    rating sequence, and a bare string is a single label rather than
+    a sequence of them, so those are refused rather than silently
+    mispaired. Other ordered iterables (tuples, NumPy arrays, pandas
+    Series, generators) are materialized as lists. Labels must be
+    hashable so they can be counted, and missing labels are refused:
+    a missing rating (None, or a value that is not a number, such as
+    NaN in any spelling its container carries) is not a category, so
+    counting one would corrupt the counts without any sign of it,
+    and two missing ratings on the same item would even count as an
+    agreement.
+    """
+    materialized: List[List[Any]] = []
+    for name, ratings in (
+        ("ratings_a", ratings_a),
+        ("ratings_b", ratings_b),
+    ):
+        if isinstance(ratings, (str, bytes, set, frozenset, dict)):
+            raise TypeError(
+                f"{name} must be a sequence of ratings (e.g. a list or "
+                f"tuple); got {type(ratings).__name__}."
+            )
+        try:
+            materialized.append(list(ratings))
+        except TypeError:
+            raise TypeError(
+                f"{name} must be a sequence of ratings (e.g. a list or "
+                f"tuple); got {type(ratings).__name__}."
+            ) from None
+    first, second = materialized
+    if len(first) != len(second):
+        raise ValueError(
+            "ratings_a and ratings_b must have the same length; got "
+            f"{len(first)} and {len(second)}."
+        )
+    if not first:
+        raise ValueError("ratings_a and ratings_b must not be empty.")
+    for ratings in (first, second):
+        for label in ratings:
+            try:
+                hash(label)
+            except TypeError:
+                raise TypeError(
+                    f"Ratings must be hashable; got {label!r}."
+                ) from None
+            if _is_missing_rating(label):
+                raise ValueError(
+                    "Ratings must not be missing; a missing rating "
+                    "(None or a not-a-number value) is not a "
+                    "category, so missing ratings cannot be counted."
+                )
+    return first, second
+
+
+def judge_agreement(
+    ratings_a: Sequence[Any],
+    ratings_b: Sequence[Any],
+) -> Tuple[float, Dict[str, Any]]:
+    """Cohen's kappa between two paired categorical rating sequences.
+
+    Measures how much two judges or graders agree on the same items,
+    beyond the agreement expected by chance from their marginal label
+    distributions. This is the standard check on whether an LLM judge's
+    categorical verdicts can stand in for a second judge's (or a human
+    grader's): a judge whose kappa against a reference rater is near
+    chance is not measuring what the reference measures, whatever its
+    raw agreement rate says. No LLM calls are made; the statistic is
+    computed directly from the label counts.
+
+    The returned score is Cohen's kappa rescaled into [0.0, 1.0] as
+    (kappa + 1.0) / 2.0, so it sits in the range feedback scores use:
+    1.0 is perfect agreement, 0.5 is agreement at the level expected
+    by chance, and 0.0 is perfect disagreement. The rescale keeps the
+    worst possible agreement from colliding with UNPARSABLE_SCORE, the
+    sentinel TruLens stores when a judge produces nothing parseable:
+    a record of perfect disagreement used to return exactly -1.0 and
+    was read as a judge failure everywhere downstream. The raw kappa
+    stays in the returned meta under cohens_kappa, so a caller that
+    needs the standard [-1.0, 1.0] value, or the scikit-learn check,
+    reads it there.
+    When both sequences are constant on the
+    same single category, the agreement expected by chance is 1.0
+    and kappa is formally undefined (scikit-learn returns NaN there);
+    this function returns 1.0, since the raters did agree on every
+    item. That convention applies only to that case.
+
+    Float labels are categories, not scores: values are compared
+    exactly, with no thresholding, as scikit-learn's
+    cohen_kappa_score does. A caller with continuous scores should
+    threshold them into categories before calling.
+
+    Example:
+        ```python
+        from trulens.feedback.deterministic import judge_agreement
+
+        score, meta = judge_agreement(
+            ["pass", "fail", "pass", "fail"],
+            ["pass", "fail", "fail", "fail"],
+        )
+        # score == 0.75, meta["cohens_kappa"] == 0.5,
+        # meta["observed_agreement"] == 0.75
+        ```
+
+    The function can also be wrapped in a `Metric`, with selectors
+    supplying the two rating lists:
+
+        ```python
+        from trulens.core import Metric
+        from trulens.core import Selector
+        from trulens.feedback.deterministic import judge_agreement
+        from trulens.otel.semconv.trace import SpanAttributes
+
+        feedback = Metric(implementation=judge_agreement).on({
+            "ratings_a": Selector(
+                span_type=SpanAttributes.SpanType.GENERATION,
+                span_attribute="judge_a.verdict",
+                collect_list=True,
+            ),
+            "ratings_b": Selector(
+                span_type=SpanAttributes.SpanType.GENERATION,
+                span_attribute="judge_b.verdict",
+                collect_list=True,
+            ),
+        })
+        ```
+
+    The selectors gather one list per span, so the example needs a
+    single span holding each judge's whole verdict list. Verdicts
+    spread one per span are not gathered into one list: each span
+    hands the function a bare string, which it refuses with a
+    TypeError.
+
+    Args:
+        ratings_a: The first rater's categorical labels, one per item,
+            in item order. Labels may be any hashable values (strings,
+            ints, enums, ...). A label may not be missing: None and
+            values that are not a number (NaN in any spelling its
+            container carries, pandas NA, pandas NaT) raise instead
+            of counting as a category.
+        ratings_b: The second rater's labels for the same items, in
+            the same order.
+
+    Returns:
+        Tuple[float, Dict[str, Any]]: the rescaled score
+            (kappa + 1.0) / 2.0 in [0.0, 1.0], and a meta dict with
+            `cohens_kappa` (the raw Cohen's kappa), `observed_agreement`
+            and `expected_agreement` (the two proportions kappa is
+            computed from), `num_ratings`, `num_agreements`,
+            `num_disagreements`, `categories` (every label either rater
+            used, in order of first appearance), and `confusion`, the full
+            count matrix as `{a_label: {b_label: count}}` including
+            zero counts.
+
+    Raises:
+        TypeError: If either input is not a sequence of ratings, or a
+            rating is unhashable.
+        ValueError: If the sequences differ in length, are empty, or
+            contain a missing rating.
+    """
+    first, second = _validate_rating_pair(ratings_a, ratings_b)
+    n = len(first)
+
+    categories: List[Any] = []
+    counts_a: Dict[Any, int] = {}
+    counts_b: Dict[Any, int] = {}
+    for label in first + second:
+        if label not in counts_a:
+            categories.append(label)
+            counts_a[label] = 0
+            counts_b[label] = 0
+    confusion: Dict[Any, Dict[Any, int]] = {
+        a_label: {b_label: 0 for b_label in categories}
+        for a_label in categories
+    }
+
+    agreements = 0
+    for a_label, b_label in zip(first, second):
+        counts_a[a_label] += 1
+        counts_b[b_label] += 1
+        confusion[a_label][b_label] += 1
+        if a_label == b_label:
+            agreements += 1
+
+    observed = agreements / n
+    expected = sum(counts_a[c] * counts_b[c] for c in categories) / (n * n)
+    if expected == 1.0:
+        # Both raters constant on one shared category: kappa's
+        # denominator is 0, and the raters agreed on every item.
+        kappa = 1.0
+    else:
+        kappa = (observed - expected) / (1.0 - expected)
+
+    meta: Dict[str, Any] = {
+        "cohens_kappa": kappa,
+        "observed_agreement": observed,
+        "expected_agreement": expected,
+        "num_ratings": n,
+        "num_agreements": agreements,
+        "num_disagreements": n - agreements,
+        "categories": categories,
+        "confusion": confusion,
+    }
+    # Rescale into the [0.0, 1.0] range feedback scores use. The raw
+    # kappa of exactly -1.0 is the UNPARSABLE_SCORE sentinel, so
+    # returning it made perfect disagreement read as a judge failure.
+    return ((kappa + 1.0) / 2.0, meta)

@@ -1,6 +1,8 @@
 """Tests for deterministic (non-LLM) feedback metrics."""
 
+import pytest
 from trulens.feedback.deterministic import conversation_repetition
+from trulens.feedback.deterministic import judge_agreement
 from trulens.feedback.templates import conversation as templates_conversation
 
 
@@ -174,3 +176,195 @@ class TestConversationRepetition:
         ])
         score, _ = conversation_repetition(records)
         assert 0.0 <= score <= 1.0
+
+
+class TestJudgeAgreement:
+    def test_perfect_agreement(self):
+        score, meta = judge_agreement([1, 0, 1, 1, 0], [1, 0, 1, 1, 0])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
+        assert meta["observed_agreement"] == 1.0
+        assert meta["num_ratings"] == 5
+        assert meta["num_agreements"] == 5
+        assert meta["num_disagreements"] == 0
+
+    def test_chance_level_agreement(self):
+        # Both raters split 50/50 and agree on half the items, which is
+        # exactly what chance predicts from their marginals. Chance
+        # level agreement rescales to 0.5.
+        score, meta = judge_agreement([0, 0, 1, 1], [0, 1, 0, 1])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
+        assert meta["observed_agreement"] == 0.5
+        assert meta["expected_agreement"] == 0.5
+
+    def test_systematic_disagreement(self):
+        score, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert score == 0.0
+        assert meta["cohens_kappa"] == -1.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["num_disagreements"] == 4
+
+    def test_perfect_disagreement_rescales_off_the_sentinel(self):
+        # Perfect disagreement is a real measurement, but its raw kappa
+        # is exactly the UNPARSABLE_SCORE sentinel (-1.0). The returned
+        # score is rescaled to 0.0, so the Metric, record, leaderboard,
+        # and guardrail paths no longer read it as a judge failure;
+        # the raw value stays in meta under cohens_kappa.
+        from trulens.core.utils import constants as constants_utils
+
+        score, meta = judge_agreement([0, 0, 1, 1], [1, 1, 0, 0])
+        assert score == 0.0
+        assert not constants_utils.is_unparsable_score(score)
+        assert meta["cohens_kappa"] == -1.0
+
+    def test_worked_example_multiclass(self):
+        # Computed by hand: 6 of 10 pairs agree; both marginals are
+        # (4, 4, 2) over (x, y, z), so expected agreement is
+        # (16 + 16 + 4) / 100 = 0.36 and kappa = 0.24 / 0.64 = 0.375,
+        # rescaled to (0.375 + 1.0) / 2.0 = 0.6875.
+        ratings_a = ["x", "x", "x", "x", "y", "y", "y", "y", "z", "z"]
+        ratings_b = ["x", "x", "x", "y", "x", "y", "y", "z", "y", "z"]
+        score, meta = judge_agreement(ratings_a, ratings_b)
+        assert score == pytest.approx(0.6875)
+        assert meta["cohens_kappa"] == pytest.approx(0.375)
+        assert meta["observed_agreement"] == pytest.approx(0.6)
+        assert meta["expected_agreement"] == pytest.approx(0.36)
+        assert meta["categories"] == ["x", "y", "z"]
+        assert meta["confusion"]["x"] == {"x": 3, "y": 1, "z": 0}
+        assert meta["confusion"]["y"] == {"x": 1, "y": 2, "z": 1}
+        assert meta["confusion"]["z"] == {"x": 0, "y": 1, "z": 1}
+
+    def test_matches_scikit_learn(self):
+        from sklearn.metrics import cohen_kappa_score
+
+        cases = [
+            ([0, 1, 2, 2, 1, 0, 2, 1], [0, 1, 2, 1, 1, 0, 2, 2]),
+            (["a", "b", "a", "c", "b"], ["a", "a", "a", "c", "c"]),
+            ([1, 1, 0, 0, 1, 0], [1, 0, 0, 1, 1, 0]),
+        ]
+        for ratings_a, ratings_b in cases:
+            score, meta = judge_agreement(ratings_a, ratings_b)
+            # The scikit-learn parity check runs against the raw kappa
+            # in meta; the returned score is the rescaled value.
+            assert meta["cohens_kappa"] == pytest.approx(
+                cohen_kappa_score(ratings_a, ratings_b)
+            )
+            assert score == pytest.approx(
+                (cohen_kappa_score(ratings_a, ratings_b) + 1.0) / 2.0
+            )
+
+    def test_constant_same_category_is_perfect_agreement(self):
+        # The agreement expected by chance is 1.0, so kappa is formally
+        # undefined (scikit-learn returns NaN); the documented
+        # convention here is 1.0, as the raters agreed on every item.
+        score, meta = judge_agreement([1, 1, 1], [1, 1, 1])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
+        assert meta["expected_agreement"] == 1.0
+
+    def test_constant_different_categories(self):
+        score, meta = judge_agreement([0, 0, 0], [1, 1, 1])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["expected_agreement"] == 0.0
+
+    def test_float_labels_are_exact_categories(self):
+        # Float labels are categories, not scores: 0.9 and 1.0 are
+        # different categories, so no agreement is counted here even
+        # though the values are close, and a three point scale keeps
+        # all three categories when the raters agree on every item.
+        score, meta = judge_agreement([0.9, 0.2], [1.0, 0.0])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
+        assert meta["observed_agreement"] == 0.0
+        assert meta["categories"] == [0.9, 0.2, 1.0, 0.0]
+        score, meta = judge_agreement([0.0, 0.5, 1.0], [0.0, 0.5, 1.0])
+        assert score == 1.0
+        assert meta["cohens_kappa"] == 1.0
+        assert meta["categories"] == [0.0, 0.5, 1.0]
+
+    def test_mismatched_lengths_raise(self):
+        with pytest.raises(ValueError, match="same length"):
+            judge_agreement([1, 0, 1], [1, 0])
+
+    def test_empty_ratings_raise(self):
+        with pytest.raises(ValueError, match="must not be empty"):
+            judge_agreement([], [])
+
+    def test_set_input_raises(self):
+        # A set has no pairing order, so it cannot be paired by item.
+        with pytest.raises(TypeError, match="must be a sequence"):
+            judge_agreement({1, 0, 1}, [1, 0, 1])
+
+    def test_string_input_raises(self):
+        # A bare string is one label, not a sequence of labels.
+        with pytest.raises(TypeError, match="must be a sequence"):
+            judge_agreement("pass", ["pass"])
+
+    def test_nan_label_raises(self):
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement([1.0, float("nan")], [1.0, 0.0])
+
+    def test_unhashable_label_raises(self):
+        with pytest.raises(TypeError, match="must be hashable"):
+            judge_agreement([[1], [0]], [[1], [0]])
+
+    def test_numpy_array_and_generator_inputs(self):
+        np = pytest.importorskip("numpy")
+        score, meta = judge_agreement(
+            np.array([1, 0, 1, 1]), iter([1, 0, 0, 1])
+        )
+        assert score == pytest.approx(0.75)
+        assert meta["cohens_kappa"] == pytest.approx(0.5)
+        assert meta["num_ratings"] == 4
+
+    def test_category_used_by_one_rater_only(self):
+        score, meta = judge_agreement([1, 1], [1, 2])
+        assert score == 0.5
+        assert meta["cohens_kappa"] == 0.0
+        assert meta["categories"] == [1, 2]
+        assert meta["confusion"][2] == {1: 0, 2: 0}
+        assert meta["confusion"][1] == {1: 1, 2: 1}
+
+    def test_tuple_and_pandas_series_inputs(self):
+        pd = pytest.importorskip("pandas")
+        score, meta = judge_agreement((1, 0, 1), pd.Series([1, 0, 0]))
+        # Computed by hand: observed agreement 2/3; marginals (2, 1) and
+        # (1, 2) give expected agreement 4/9; kappa = (2/9) / (5/9) = 0.4,
+        # rescaled to 0.7.
+        assert score == pytest.approx(0.7)
+        assert meta["cohens_kappa"] == pytest.approx(0.4)
+        assert meta["num_ratings"] == 3
+
+    def test_none_label_raises(self):
+        # None is the missing score TruLens records for a failed,
+        # skipped, or not yet run evaluation; it is not a category.
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(["pass", None], ["pass", "fail"])
+
+    def test_all_none_pair_raises(self):
+        # A pair in which every rating is None holds no ratings at
+        # all; it must not report perfect agreement.
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement([None, None], [None, None])
+
+    def test_float32_nan_label_raises(self):
+        np = pytest.importorskip("numpy")
+        ratings_a = np.array([1.0, 1.0], dtype=np.float32)
+        ratings_b = np.array([1.0, float("nan")], dtype=np.float32)
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(ratings_a, ratings_b)
+
+    def test_pandas_na_label_raises(self):
+        pd = pytest.importorskip("pandas")
+        ratings_b = pd.Series(["pass", pd.NA], dtype="string")
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(["pass", "fail"], ratings_b)
+
+    def test_nat_label_raises(self):
+        np = pytest.importorskip("numpy")
+        ratings = np.array(["2024-01-01", "NaT"], dtype="datetime64[D]")
+        with pytest.raises(ValueError, match="must not be missing"):
+            judge_agreement(ratings, ratings.copy())
