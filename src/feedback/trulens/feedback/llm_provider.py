@@ -1,3 +1,4 @@
+import ast
 from concurrent.futures import as_completed
 import json
 import logging
@@ -3325,12 +3326,16 @@ class LLMProvider(core_provider.Provider):
         llm_messages.append({"role": "user", "content": user_prompt})
 
         try:
-            result = eval(
+            # literal_eval, not eval: the reply is model output shaped by the
+            # graded answer, so it must never be executed as code.
+            result = ast.literal_eval(
                 self.endpoint.run_in_pace(
                     func=self._create_chat_completion, messages=llm_messages
                 )
             )
-            if isinstance(result, list):
+            if isinstance(result, list) and all(
+                isinstance(s, str) for s in result
+            ):
                 return result
         except Exception:
             warnings.warn(
