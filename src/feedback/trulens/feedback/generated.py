@@ -74,10 +74,12 @@ def _strip_scale_statement(
     """Remove an explicit statement of the rating scale from a judge's answer.
 
     Covers the two shapes judges actually produce: a range ("0 to 3", "0-3",
-    "between 0 and 3") and a legend ("0 = irrelevant, 3 = highly relevant").
-    Only the configured bounds are removed, so a number that happens to equal a
-    bound but is the actual rating is left alone unless it appears inside one of
-    those shapes.
+    "between 0 and 3", "0 or 1") and a legend ("0 = irrelevant, 3 = highly
+    relevant"). A range in brackets used as a label ("Score (0/1): 1",
+    "[0, 3]: 2") may also use "/" or ","; anywhere else those read as a score
+    ("0/1", "(0/1); 1 citation") or a list ("0, 3"). Only the configured bounds
+    are removed, so a number that happens to equal a bound but is the actual
+    rating is left alone unless it appears inside one of those shapes.
 
     Args:
         s: String to strip.
@@ -92,7 +94,9 @@ def _strip_scale_statement(
     lo = re.escape(str(min_score_val))
     hi = re.escape(str(max_score_val))
     patterns = (
-        rf"\b{lo}\s*(?:to|through|and|up to|\.\.\.?|[-‒-―])\s*{hi}\b",
+        rf"[(\[]\s*{lo}\s*(?:to|through|and|or|up to|\.\.\.?|[-‒-―/,])"
+        rf"\s*{hi}\s*[)\]](?=\s*:)",
+        rf"\b{lo}\s*(?:to|through|and|or|up to|\.\.\.?|[-‒-―])\s*{hi}\b",
         rf"\b{lo}\s*=",
         rf"\b{hi}\s*=",
     )
