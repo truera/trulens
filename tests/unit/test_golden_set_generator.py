@@ -362,3 +362,37 @@ class TestGoldenSetExportAndAnnotations(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize(
+    "bom", [b"", b"\xef\xbb\xbf"], ids=["utf8", "utf8-bom"]
+)
+def test_load_annotations_reads_json_as_utf8(
+    tmp_path, monkeypatch, bom
+) -> None:
+    """A UTF-8 annotated JSON file keeps its non-English text.
+
+    On Windows the locale (cp1252) garbles it, so fail a text-mode open that
+    leaves the encoding to the locale; that way the test also fails without
+    the fix on a UTF-8 host.
+    """
+    import builtins
+
+    from trulens.benchmark import golden_set_generator
+
+    def locale_open(file, mode="r", *args, **kwargs):
+        if "b" not in mode and "encoding" not in kwargs:
+            raise UnicodeDecodeError("cp1252", b"\x81", 0, 1, "locale")
+        return builtins.open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(
+        golden_set_generator, "open", locale_open, raising=False
+    )
+    rows = [{"query": "¿Qué es TruLens? 你好", "expected_score": 1.0}]
+    path = tmp_path / "annotated.json"
+    path.write_bytes(bom + json.dumps(rows, ensure_ascii=False).encode("utf-8"))
+
+    generator, _ = _generator([0.5])
+    loaded = generator.load_annotations(str(path))
+
+    assert loaded["query"].tolist() == ["¿Qué es TruLens? 你好"]
