@@ -244,3 +244,70 @@ class TestOtelInlineEvaluations(OtelTestCase):
         assert len(guidance_msgs) == 2
         for m in guidance_msgs:
             assert "[Inline Evaluation Result]" in m.content
+
+    def test_emitted_spans_zip_pairs_list_arguments(self) -> None:
+        # With combinations=ZIP the list items are paired by position, so the
+        # judge runs on 2 pairs, not on all 4 question/answer pairs.
+        from trulens.core.schema import feedback as feedback_schema
+
+        calls = []
+
+        def pair_ok(question: str, answer: str) -> float:
+            calls.append((question, answer))
+            return 1.0 if answer.startswith(question) else 0.0
+
+        # Span attributes come back as tuples, so read them as lists.
+        feedback_func = Metric(
+            implementation=pair_ok,
+            selectors={
+                "question": Selector(
+                    span_attributes_processor=lambda attributes: list(
+                        attributes["questions"]
+                    ),
+                    collect_list=False,
+                ),
+                "answer": Selector(
+                    span_attributes_processor=lambda attributes: list(
+                        attributes["answers"]
+                    ),
+                    collect_list=False,
+                ),
+            },
+        ).aggregate(combinations=feedback_schema.FeedbackCombinations.ZIP)
+
+        @inline_evaluation(feedback_func, emit_spans=True)
+        @instrument(
+            attributes=lambda ret, exception, *args, **kwargs: {
+                "questions": ["q1", "q2"],
+                "answers": ["q1-a", "q2-a"],
+            }
+        )
+        def pair_node(state: MessagesState) -> MessagesState:
+            state["messages"].append(AIMessage("paired"))
+            return state
+
+        workflow = StateGraph(MessagesState)
+        workflow.add_node("pair_node", pair_node)
+        workflow.add_edge(START, "pair_node")
+        workflow.add_edge("pair_node", END)
+        graph = workflow.compile()
+
+        tru_app = TruApp(
+            graph,
+            app_name="test_app",
+            app_version="v1",
+            start_evaluator=False,
+        )
+        with tru_app:
+            graph.invoke(MessagesState(messages=["start"]))
+        TruSession().force_flush()
+
+        self.assertListEqual([("q1", "q1-a"), ("q2", "q2-a")], calls)
+        events = self._get_events()
+        eval_root_scores = [
+            curr[SpanAttributes.EVAL_ROOT.SCORE]
+            for curr in events["record_attributes"]
+            if curr[SpanAttributes.SPAN_TYPE]
+            == SpanAttributes.SpanType.EVAL_ROOT
+        ]
+        self.assertListEqual([1.0], eval_root_scores)
