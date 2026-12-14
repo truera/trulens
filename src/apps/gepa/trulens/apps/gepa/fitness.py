@@ -17,6 +17,7 @@ This module provides:
 from __future__ import annotations
 
 import logging
+import math
 import random
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -131,6 +132,14 @@ class TruGEPA:
             logger.warning("Failed to log GEPA evaluation to TruLens: %s", exc)
 
 
+def _fitness_rank(candidate: Tuple[str, float]) -> float:
+    """Rank non-finite scores below every finite score."""
+    score = candidate[1]
+    # -inf ensures NaN, inf, and -inf all rank below any finite score,
+    # including negative finite values.
+    return score if math.isfinite(score) else -math.inf
+
+
 def run_evolution(
     base_prompt: str,
     fitness_fn: Callable[[str], float],
@@ -168,7 +177,13 @@ def run_evolution(
     Returns:
         A three-tuple ``(best_prompt, best_score, history)`` where *history*
         is a list of ``(best_prompt_in_generation, best_score_in_generation)``
-        pairs, one entry per generation.
+        pairs, one entry per generation. Non-finite scores rank below finite
+        scores for selection, but are preserved as-is in the generation
+        history.
+
+    Raises:
+        ValueError: If top_k is not less than population_size or no finite
+            fitness score is produced during the run.
     """
     if top_k >= population_size:
         raise ValueError(
@@ -188,7 +203,7 @@ def run_evolution(
         scored: List[Tuple[str, float]] = [
             (prompt, fitness_fn(prompt)) for prompt in population
         ]
-        scored.sort(key=lambda x: x[1], reverse=True)
+        scored.sort(key=_fitness_rank, reverse=True)
 
         best_prompt, best_score = scored[0]
         history.append((best_prompt, best_score))
@@ -205,5 +220,7 @@ def run_evolution(
             parent = random.choice(survivors)
             population.append(mutate_fn(parent))
 
-    best_prompt, best_score = max(history, key=lambda x: x[1])
+    best_prompt, best_score = max(history, key=_fitness_rank)
+    if not math.isfinite(best_score):
+        raise ValueError("GEPA evolution produced no finite fitness scores.")
     return best_prompt, best_score, history
