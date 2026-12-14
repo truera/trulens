@@ -109,6 +109,9 @@ class context_filter:
 
         def wrapper(*args, **kwargs):
             bindings = sig.bind(*args, **kwargs)
+            # A prompt argument left to its default is not in
+            # `arguments` until the defaults are applied.
+            bindings.apply_defaults()
             contexts = func(*args, **kwargs)
             guardrail_name = getattr(self.feedback, "name", func.__name__)
 
@@ -244,6 +247,9 @@ class block_input:
 
         def wrapper(*args, **kwargs):
             bindings = sig.bind(*args, **kwargs)
+            # A prompt argument left to its default is not in
+            # `arguments` until the defaults are applied.
+            bindings.apply_defaults()
             keyword_value = bindings.arguments[self.keyword_for_prompt]
             guardrail_name = getattr(self.feedback, "name", func.__name__)
 
