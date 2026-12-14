@@ -163,6 +163,10 @@ def create_prompt_version(
 
     Returns:
         The stored version.
+
+    Raises:
+        ValueError: If `parent_version_id` does not exist or belongs to a
+            different prompt.
     """
 
     resolved_prompt = as_prompt(db, prompt)
@@ -173,6 +177,17 @@ def create_prompt_version(
         )
         if current_latest is not None:
             parent_version_id = current_latest.version_id
+    else:
+        parent = db.get_prompt_version(parent_version_id)
+        if parent is None:
+            raise ValueError(
+                f"No prompt version with id {parent_version_id!r} exists."
+            )
+        if parent.prompt_id != resolved_prompt.prompt_id:
+            raise ValueError(
+                f"Parent version {parent_version_id!r} does not belong to "
+                f"prompt {resolved_prompt.slug!r}."
+            )
 
     version = prompt_schema.PromptVersion(
         prompt_id=resolved_prompt.prompt_id,

@@ -1464,6 +1464,10 @@ class TruSession(
         Returns:
             The stored
             [PromptVersion][trulens.core.schema.prompt.PromptVersion].
+
+        Raises:
+            ValueError: If `parent_version_id` does not exist or belongs to a
+                different prompt.
         """
 
         return core_prompt.create_prompt_version(
