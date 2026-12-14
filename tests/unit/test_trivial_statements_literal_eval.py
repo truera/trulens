@@ -37,9 +37,10 @@ def _mark_executed():
 
 def test_list_literal_reply_is_parsed():
     provider = _ReplyStubProvider("['The sky is blue.']")
-    assert provider._remove_trivial_statements(
-        ["Hello!", "The sky is blue."]
-    ) == ["The sky is blue."]
+    assert provider._remove_trivial_statements([
+        "Hello!",
+        "The sky is blue.",
+    ]) == ["The sky is blue."]
 
 
 @pytest.mark.parametrize(
