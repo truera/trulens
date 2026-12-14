@@ -98,6 +98,35 @@ def test_install_preserves_existing_hooks_is_idempotent_and_creates_backup(
     assert len(second["hooks"]["beforeSubmitPrompt"]) == 2
 
 
+def test_install_and_uninstall_keep_non_ascii_settings(tmp_path, monkeypatch):
+    # Client settings files are UTF-8 whatever the machine locale (cp1252 on
+    # Windows); reading them with the locale garbled the user's text.
+    config_path = tmp_path / "settings.json"
+    user_settings = {
+        "statusLine": {"command": "echo 'café → ✅'"},
+        "hooks": {"Stop": [{"command": "existing-hook"}]},
+    }
+    config_path.write_bytes(
+        json.dumps(user_settings, ensure_ascii=False).encode("utf-8")
+    )
+    spec = clients.ClientSpec(
+        name="test-client",
+        aliases=(),
+        user_config_path=config_path,
+        project_config_path=None,
+        hook_events=("Stop",),
+    )
+    monkeypatch.setattr(clients, "get_client", lambda _: spec)
+
+    assert cli.main(["install", "test-client"]) == 0
+    installed = json.loads(config_path.read_bytes().decode("utf-8"))
+    assert installed["statusLine"] == user_settings["statusLine"]
+
+    assert cli.main(["uninstall", "test-client"]) == 0
+    remaining = json.loads(config_path.read_bytes().decode("utf-8"))
+    assert remaining == user_settings
+
+
 def test_uninstall_removes_only_trulens_hooks(tmp_path, monkeypatch):
     config_path = tmp_path / "settings.json"
     spec = clients.ClientSpec(

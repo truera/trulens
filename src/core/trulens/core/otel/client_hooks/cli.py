@@ -150,7 +150,7 @@ def _uninstall_plugin(
     if not path.exists():
         sys.stdout.write(f"No hook configuration found at {path}.\n")
         return 0
-    current = path.read_text()
+    current = path.read_text(encoding="utf-8")
     if dry_run:
         sys.stdout.write(
             current if not _is_managed_plugin(current, spec) else ""
@@ -176,7 +176,9 @@ def _install(spec: clients.ClientSpec, project: bool, dry_run: bool) -> int:
     if _is_plugin_client(spec):
         return _install_plugin(spec, project, dry_run)
     path = _config_path(spec, project)
-    current = json.loads(path.read_text()) if path.exists() else {}
+    current = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    )
     configuration = dict(_configuration(spec))
     if "version" in current:
         configuration.pop("version", None)
@@ -201,7 +203,7 @@ def _uninstall(spec: clients.ClientSpec, project: bool, dry_run: bool) -> int:
     if not path.exists():
         sys.stdout.write(f"No hook configuration found at {path}.\n")
         return 0
-    current = json.loads(path.read_text())
+    current = json.loads(path.read_text(encoding="utf-8"))
     _remove_managed_hooks(current, spec)
     rendered = json.dumps(current, indent=2) + "\n"
     if dry_run:
@@ -320,9 +322,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         installed = False
         if path.exists():
             if _is_plugin_client(spec):
-                installed = _is_managed_plugin(path.read_text(), spec)
+                installed = _is_managed_plugin(
+                    path.read_text(encoding="utf-8"), spec
+                )
             else:
-                current = json.loads(path.read_text())
+                current = json.loads(path.read_text(encoding="utf-8"))
                 installed = _is_managed_hook(current.get("hooks", {}), spec)
         sys.stdout.write(
             f"{spec.name}: {'installed' if installed else 'not installed'}\n"
