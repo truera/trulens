@@ -1229,15 +1229,15 @@ class GroundTruthAggregator(
     def cohens_kappa(
         self, scores: list[float] | list[list], threshold=0.5
     ) -> float:
-        """
-        Computes Cohen's Kappa score between true labels and predicted scores.
+        """Compute Cohen's kappa between the ground truth and predictions.
 
-        Parameters:
-        - true_labels (list): A list of true labels.
-        - scores (list): A list of predicted labels or scores.
+        Args:
+            scores: Predicted class labels or scores.
+            threshold: Cutoff for binarizing continuous values. Discrete class
+                IDs are preserved, including integer-valued floats.
 
         Returns:
-        - float: Cohen's Kappa score.
+            Cohen's kappa score.
         """
         if isinstance(scores[0], list):
             scores = [score for score, _ in scores]
@@ -1246,9 +1246,7 @@ class GroundTruthAggregator(
             raise ValueError(
                 "The length of true_labels and scores must be the same."
             )
-        #  convert to categorical if necessary
-        if any(isinstance(score, float) for score in scores):
-            # threshold at 0.5 for binary classification
+        if type_of_target(scores) == "continuous":
             scores = [1 if score >= threshold else 0 for score in scores]
 
         # convert to categorical if necessary; binarize into a local list so
@@ -1257,7 +1255,7 @@ class GroundTruthAggregator(
         # brier_score) and make subsequent calls with a different threshold
         # no-ops since the labels would already be ints.
         true_labels = self.true_labels
-        if any(isinstance(label, float) for label in true_labels):
+        if type_of_target(true_labels) == "continuous":
             true_labels = [
                 1 if label >= threshold else 0 for label in true_labels
             ]
