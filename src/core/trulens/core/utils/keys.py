@@ -426,12 +426,21 @@ def check_or_set_keys(*args: str, **kwargs: Dict[str, str]) -> None:
         HUGGINGFACE_API_KEY="to fill in"
     )
     ```
+
+    Raises:
+        MissingKeyError: If a key has no value in any of the sources, as in
+            `check_keys`.
     """
 
     kvals = _collect_keys(*args, **kwargs)
+    missing_keys = []
     for k in list(args) + list(kwargs.keys()):
         v = kvals.get(k)
         _check_key(k, v=v)
         if v:
             values_to_redact.add(v)
             os.environ[k] = v
+        else:
+            missing_keys.append(k)
+    if missing_keys:
+        raise MissingKeyError(missing_keys=missing_keys)
