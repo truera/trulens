@@ -104,17 +104,29 @@ def create_prompt(
 ) -> prompt_schema.Prompt:
     """Create a prompt, or update the metadata of an existing slug.
 
+    When the slug exists, only the metadata that is passed changes. A `name`,
+    `description`, or `tags` left as None keeps its stored value.
+
     Args:
         db: The database to write to.
         slug: Stable key such as `support-assistant`.
-        name: Display name. Defaults to the slug.
+        name: Display name. Defaults to the slug for a new prompt.
         prompt_type: `text` or `chat`. Fixed after creation.
         description: Free-text description.
-        tags: Tags for grouping.
+        tags: Tags for grouping. Pass an empty list to clear them.
 
     Returns:
         The stored prompt.
     """
+
+    existing = db.get_prompt(slug=slug)
+    if existing is not None:
+        if name is None:
+            name = existing.name
+        if description is None:
+            description = existing.description
+        if tags is None:
+            tags = existing.tags
 
     prompt = prompt_schema.Prompt(
         slug=slug,

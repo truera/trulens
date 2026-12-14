@@ -497,6 +497,34 @@ class TestPromptPersistence(unittest.TestCase):
             "https://example.com/b.png",
         )
 
+    def test_metadata_update_keeps_fields_that_are_not_passed(self):
+        self.session.create_prompt(
+            slug="support-assistant",
+            name="Support assistant",
+            prompt_type="chat",
+            description="Answers support tickets.",
+            tags=["support"],
+        )
+
+        # A startup call that only names the slug keeps the metadata.
+        self.session.create_prompt(slug="support-assistant", prompt_type="chat")
+        stored = self.session.connector.db.get_prompt(slug="support-assistant")
+        self.assertEqual(stored.name, "Support assistant")
+        self.assertEqual(stored.description, "Answers support tickets.")
+        self.assertEqual(stored.tags, ["support"])
+
+        # Passed fields still change, and an empty list clears the tags.
+        self.session.create_prompt(
+            slug="support-assistant",
+            prompt_type="chat",
+            description="Answers billing tickets.",
+            tags=[],
+        )
+        stored = self.session.connector.db.get_prompt(slug="support-assistant")
+        self.assertEqual(stored.name, "Support assistant")
+        self.assertEqual(stored.description, "Answers billing tickets.")
+        self.assertEqual(stored.tags, [])
+
     def test_creating_the_same_version_is_idempotent(self):
         first = self._version("Answer.", change_note="one")
         second = self._version("Answer.", change_note="two")
