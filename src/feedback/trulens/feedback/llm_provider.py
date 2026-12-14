@@ -158,6 +158,8 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
 _CJK_SENTENCE_END = "。！？"
 _CJK_OPENING_MARKS = "「『（《〈【〔“‘"
 _CJK_CLOSING_MARKS = "」』）》〉】〕”’"
+# Each closing mark and the opening mark it closes.
+_CJK_MATCHING_OPENER = dict(zip(_CJK_CLOSING_MARKS, _CJK_OPENING_MARKS))
 
 
 def _split_cjk_sentences(text: str) -> list[str]:
@@ -166,21 +168,24 @@ def _split_cjk_sentences(text: str) -> list[str]:
 
     `。`, `！` and `？` inside an open `「『（《〈【〔“‘` pair belong to a quoted
     title or quoted speech (`影片《你好吗？》于去年上映。`,
-    `彼は「本当？」と聞いた。`), so they do not end the sentence. Closing marks
+    `彼は「本当？」と聞いた。`), so they do not end the sentence. A closing mark
+    only closes the opening mark it pairs with, so a curly apostrophe inside a
+    title or quote (`《D’Arcy 去哪？》`) does not end it early. Closing marks
     right after the punctuation stay with the sentence it ends.
     """
     parts: list[str] = []
     start = 0
-    depth = 0
+    open_marks: list[str] = []
     index = 0
     while index < len(text):
         char = text[index]
         index += 1
         if char in _CJK_OPENING_MARKS:
-            depth += 1
+            open_marks.append(char)
         elif char in _CJK_CLOSING_MARKS:
-            depth = max(depth - 1, 0)
-        elif char in _CJK_SENTENCE_END and depth == 0:
+            if open_marks and open_marks[-1] == _CJK_MATCHING_OPENER[char]:
+                open_marks.pop()
+        elif char in _CJK_SENTENCE_END and not open_marks:
             while index < len(text) and text[index] in _CJK_SENTENCE_END:
                 index += 1
             while index < len(text) and text[index] in _CJK_CLOSING_MARKS:
