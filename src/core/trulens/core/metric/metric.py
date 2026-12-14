@@ -62,6 +62,15 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+# Argument names that are not the app input or output. `on_default()` does not
+# guess a selector for these.
+_NOT_APP_INPUT_OR_OUTPUT = frozenset({
+    "context",
+    "records",
+    "retrieved_context_chunks",
+    "trace",
+})
 A = TypeVar("A")
 
 ImpCallable = Callable[[A], Union[float, Tuple[float, Dict[str, Any]]]]
@@ -441,6 +450,19 @@ class Metric(feedback_schema.FeedbackDefinition):
         app output and two argument metrics should be evaluated on main input
         and main output in that order.
 
+        `*args`, `**kwargs` and arguments bound with `with_arguments()` are
+        not counted. If more than two parameters are left, only the ones
+        without a default value are counted, so a metric with optional
+        settings such as `criteria` or `temperature` is still evaluated on
+        its required inputs.
+
+        A metric with more than two parameters is also checked by argument
+        name. In OTel mode, `question` and `context` get the app input and
+        each retrieved context, and `source` and `statement` get all
+        retrieved contexts and the app output. Other metrics with a
+        `context`, `records`, `retrieved_context_chunks` or `trace` input
+        raise.
+
         Returns a new Metric object with this specification.
         """
 
@@ -449,24 +471,87 @@ class Metric(feedback_schema.FeedbackDefinition):
                 "Metric function implementation is required to determine default argument names."
             )
         sig: Signature = signature(self.imp)
-        num_remaining_parameters = len(
-            list(k for k in sig.parameters.keys() if k not in self.selectors)
-        )
-        if num_remaining_parameters == 0:
+        remaining = [
+            name
+            for name, param in sig.parameters.items()
+            if name not in self.selectors
+            and name not in self.implementation_kwargs
+            and param.kind
+            not in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            )
+        ]
+        if len(remaining) == 0:
             return self
-        if num_remaining_parameters == 1:
-            # If there is only one parameter left, we assume it is the output.
-            return self.on_output()
-        if num_remaining_parameters == 2:
-            # If there are two parameters left, we assume they are the input
-            # and output.
-            return self.on_input_output()
-        # If there are more than two parameters left, we cannot guess what to
-        # do.
+        self._warn_if_self_argument(remaining)
+        inputs = remaining
+        if len(inputs) > 2:
+            # If there are more than two parameters left, the ones with a
+            # default value are settings rather than inputs.
+            inputs = [
+                name
+                for name in remaining
+                if sig.parameters[name].default is inspect.Parameter.empty
+            ]
+        can_guess = True
+        unselected = [
+            name for name in sig.parameters if name not in self.selectors
+        ]
+        if len(unselected) > 2:
+            # A metric with more than two parameters raised when `**kwargs`,
+            # settings and bound arguments were counted. Input and output
+            # are only guessed for it when no input is known to come from
+            # somewhere else.
+            context_selectors = self._default_context_selectors(inputs)
+            if context_selectors is not None and is_otel_tracing_enabled():
+                return self.on(context_selectors)
+            can_guess = (
+                context_selectors is None
+                and _NOT_APP_INPUT_OR_OUTPUT.isdisjoint(inputs)
+            )
+        if can_guess and len(inputs) == 1:
+            # If there is only one input, we assume it is the output.
+            self._print_guessed_selector(
+                inputs[0], select_schema.Select.RecordOutput
+            )
+            return self.on_output(inputs[0])
+        if can_guess and len(inputs) == 2:
+            # If there are two inputs, we assume they are the input and
+            # output.
+            self._print_guessed_selector(
+                inputs[0], select_schema.Select.RecordInput
+            )
+            self._print_guessed_selector(
+                inputs[1], select_schema.Select.RecordOutput
+            )
+            return self.on_input(inputs[0]).on_output(inputs[1])
+        # Otherwise we cannot guess what to do.
         raise RuntimeError(
             f"Cannot determine default paths for metric function arguments. "
             f"The metric function has signature {sig}."
         )
+
+    @staticmethod
+    def _default_context_selectors(
+        inputs: List[str],
+    ) -> Optional[Dict[str, Selector]]:
+        """Selectors for the RAG inputs that read the retrieved contexts.
+
+        Context relevance is scored once per context. Groundedness is scored
+        once against all contexts.
+        """
+        if set(inputs) == {"question", "context"}:
+            return {
+                "question": Selector.select_record_input(),
+                "context": Selector.select_context(collect_list=False),
+            }
+        if set(inputs) == {"source", "statement"}:
+            return {
+                "source": Selector.select_context(collect_list=True),
+                "statement": Selector.select_record_output(),
+            }
+        return None
 
     def _print_guessed_selector(self, par_name, par_path):
         if is_otel_tracing_enabled():
@@ -773,6 +858,14 @@ class Metric(feedback_schema.FeedbackDefinition):
             )
         )
 
+    def _warn_if_self_argument(self, par_names: List[str]) -> None:
+        if "self" in par_names:
+            logger.warning(
+                "Metric function `%s` has `self` as argument. "
+                "Perhaps it is static method or its Provider class was not initialized?",
+                python_utils.callable_name(self.imp),
+            )
+
     def _next_unselected_arg_name(self):
         if self.imp is not None:
             sig = signature(self.imp)
@@ -782,12 +875,7 @@ class Metric(feedback_schema.FeedbackDefinition):
                 if k not in self.selectors
                 and k not in self.implementation_kwargs
             )
-            if "self" in par_names:
-                logger.warning(
-                    "Metric function `%s` has `self` as argument. "
-                    "Perhaps it is static method or its Provider class was not initialized?",
-                    python_utils.callable_name(self.imp),
-                )
+            self._warn_if_self_argument(par_names)
             if len(par_names) == 0:
                 raise TypeError(
                     f"Metric implementation {self.imp} with signature {sig} has no more inputs. "
