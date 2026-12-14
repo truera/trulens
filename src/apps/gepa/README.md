@@ -5,7 +5,7 @@ TruLens adapter for GEPA (Genetic/Evolutionary Prompt Adaptation).
 GEPA optimizes prompts using evolutionary algorithms. This package provides
 `TruGEPA`, a thin adapter that wraps any TruLens feedback callable as a
 GEPA-compatible fitness function and automatically logs every evaluation as a
-`TruVirtual` record for dashboard visibility, plus a simple `run_evolution`
+TruLens record for dashboard visibility, plus a simple `run_evolution`
 helper that implements the evolutionary loop.
 
 ## Installation
@@ -57,6 +57,8 @@ best_prompt, best_score, history = run_evolution(
 print(f"Best prompt ({best_score:.3f}): {best_prompt}")
 ```
 
-When both `app_name` and `app_version` are provided, a `TruVirtual` recorder
-is created automatically and every evaluation is logged. Omit both to run
-without any logging.
+When both `app_name` and `app_version` are provided, a recorder is created
+automatically and every evaluation is logged as one record, with the prompt as
+its input and the score as its output. With OTEL tracing enabled (the default)
+the recorder is a `TruApp`; with `TRULENS_OTEL_TRACING=0` it is a `TruVirtual`
+recorder. Omit both to run without any logging.

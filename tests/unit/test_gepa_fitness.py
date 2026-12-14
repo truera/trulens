@@ -24,6 +24,13 @@ def _mutate(prompt: str) -> str:
     return prompt + " (improved)"
 
 
+def _otel_tracing(enabled: bool):
+    return patch(
+        "trulens.core.otel.utils.is_otel_tracing_enabled",
+        return_value=enabled,
+    )
+
+
 class TestTruGEPA(TestCase):
     def test_basic_call_returns_float(self):
         fitness = TruGEPA(_fixed_score, optimize_key="prompt")
@@ -107,7 +114,10 @@ class TestTruGEPA(TestCase):
         self.assertIn("app_version", str(ctx.exception))
 
     def test_recorder_created_eagerly_with_both_params(self):
-        with patch("trulens.apps.virtual.TruVirtual") as MockTV:
+        with (
+            _otel_tracing(False),
+            patch("trulens.apps.virtual.TruVirtual") as MockTV,
+        ):
             fitness = TruGEPA(
                 _fixed_score, app_name="my_optimizer", app_version="v2"
             )
@@ -118,6 +128,7 @@ class TestTruGEPA(TestCase):
 
     def test_add_record_called_on_every_evaluation_when_logging_enabled(self):
         with (
+            _otel_tracing(False),
             patch("trulens.apps.virtual.TruVirtual") as MockTV,
             patch("trulens.apps.virtual.VirtualRecord"),
             patch("trulens.core.Select"),
@@ -137,6 +148,7 @@ class TestTruGEPA(TestCase):
 
     def test_logging_failure_does_not_raise(self):
         with (
+            _otel_tracing(False),
             patch("trulens.apps.virtual.TruVirtual"),
             patch("trulens.apps.virtual.VirtualRecord"),
             patch("trulens.core.Select") as MockSelect,
@@ -146,6 +158,57 @@ class TestTruGEPA(TestCase):
             fitness._recorder.add_record.side_effect = RuntimeError("db error")
             score = fitness("prompt")
         self.assertAlmostEqual(score, 0.7)
+
+    def test_otel_recorder_is_tru_app_tracing_the_feedback_score(self):
+        received = {}
+
+        def capture(**kwargs):
+            received.update(kwargs)
+            return (0.4, {"reason": "ok"})
+
+        with (
+            _otel_tracing(True),
+            patch("trulens.apps.virtual.TruVirtual") as MockTV,
+            patch("trulens.apps.app.TruApp") as MockTruApp,
+        ):
+            fitness = TruGEPA(
+                capture,
+                feedback_args={"context": "background"},
+                app_name="opt",
+                app_version="v1",
+            )
+
+        MockTV.assert_not_called()
+        self.assertIs(fitness._recorder, MockTruApp.return_value)
+        _, tru_app_kwargs = MockTruApp.call_args
+        self.assertEqual(tru_app_kwargs["app_name"], "opt")
+        self.assertEqual(tru_app_kwargs["app_version"], "v1")
+        main_method = tru_app_kwargs["main_method"]
+        self.assertAlmostEqual(main_method("hello", temperature=0.0), 0.4)
+        self.assertEqual(
+            received,
+            {"prompt": "hello", "context": "background", "temperature": 0.0},
+        )
+
+    def test_otel_call_invokes_main_method_with_prompt_and_kwargs(self):
+        with (
+            _otel_tracing(True),
+            patch("trulens.apps.app.TruApp") as MockTruApp,
+        ):
+            fitness = TruGEPA(_fixed_score, app_name="opt", app_version="v1")
+        recorder = MockTruApp.return_value
+        recorder.instrumented_invoke_main_method.return_value = 0.9
+
+        score = fitness("hello", temperature=0.0)
+
+        self.assertAlmostEqual(score, 0.9)
+        recorder.instrumented_invoke_main_method.assert_called_once_with(
+            run_name="",
+            input_id="",
+            main_method_args=("hello",),
+            main_method_kwargs={"temperature": 0.0},
+        )
+        recorder.add_record.assert_not_called()
 
 
 class TestRunEvolution(TestCase):
