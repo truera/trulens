@@ -98,6 +98,55 @@ def test_install_preserves_existing_hooks_is_idempotent_and_creates_backup(
     assert len(second["hooks"]["beforeSubmitPrompt"]) == 2
 
 
+def test_reinstall_replaces_hooks_from_a_previous_install(
+    tmp_path, monkeypatch
+):
+    config_path = tmp_path / "hooks.json"
+    config_path.write_text(
+        json.dumps({
+            "hooks": {
+                "beforeSubmitPrompt": [{"command": "existing-hook"}],
+                # As if written by an older release that hooked an event the
+                # current one does not.
+                "stopFailure": [
+                    {
+                        "command": "/old/venv/bin/trulens-client-hooks ingest test-client"
+                    }
+                ],
+            },
+        })
+    )
+    spec = clients.ClientSpec(
+        name="test-client",
+        aliases=(),
+        user_config_path=config_path,
+        project_config_path=None,
+        hook_events=("beforeSubmitPrompt", "stop"),
+    )
+    monkeypatch.setattr(clients, "get_client", lambda _: spec)
+
+    # First install from a `python -m` fallback, then again once the
+    # `trulens-client-hooks` script is on PATH (or from another venv).
+    monkeypatch.setattr(
+        cli, "_command", lambda name: f"python -m hooks ingest {name}"
+    )
+    assert cli.main(["install", "test-client"]) == 0
+    monkeypatch.setattr(
+        cli, "_command", lambda name: f"trulens-client-hooks ingest {name}"
+    )
+    assert cli.main(["install", "test-client"]) == 0
+
+    installed = json.loads(config_path.read_text())
+    assert installed["hooks"] == {
+        "beforeSubmitPrompt": [
+            {"command": "existing-hook"},
+            {"command": "trulens-client-hooks ingest test-client"},
+        ],
+        "stop": [{"command": "trulens-client-hooks ingest test-client"}],
+    }
+    assert installed["trulens"] == {"managed_by": "trulens-client-hooks"}
+
+
 def test_uninstall_removes_only_trulens_hooks(tmp_path, monkeypatch):
     config_path = tmp_path / "settings.json"
     spec = clients.ClientSpec(
