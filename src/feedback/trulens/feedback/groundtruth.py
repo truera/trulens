@@ -1396,6 +1396,61 @@ class GroundTruthAggregator(
 
         return brier_score / len(scores)
 
+    def _prefix_risks(
+        self, score_confidence_pairs: list[tuple[float, float]]
+    ) -> np.ndarray:
+        self._check_length(score_confidence_pairs)
+        n = len(self.true_labels)
+        if not n:
+            raise ValueError("Risk requires at least one example.")
+        pairs = np.asarray(score_confidence_pairs, dtype=float)
+        if pairs.shape != (n, 2) or not np.isfinite(pairs).all():
+            raise ValueError("Expected finite (score, confidence) pairs.")
+        labels = np.asarray(self.true_labels)
+        if not np.isin(labels, [0, 1]).all():
+            raise ValueError("Risk requires binary true_labels.")
+
+        errors = (pairs[:, 0] >= 0.5) != labels
+        # Each rank within a tie has the group's mean error under random
+        # tie-breaking. Negation puts the highest confidence group first.
+        _, groups, counts = np.unique(
+            -pairs[:, 1], return_inverse=True, return_counts=True
+        )
+        rates = np.bincount(groups, weights=errors) / counts
+        return np.cumsum(np.repeat(rates, counts)) / np.arange(1, n + 1)
+
+    def aurc(self, score_confidence_pairs: list[tuple[float, float]]) -> float:
+        """Compute the discrete area under the risk-coverage curve.
+
+        Args:
+            score_confidence_pairs: One finite (score, confidence) per binary
+                label. Scores at least 0.5 predict 1. Higher confidence ranks
+                first and ties are averaged over possible orderings.
+
+        Returns:
+            Mean error rate across prefixes of sizes 1 through N. Lower is
+            better. Constant confidence gives the overall error rate.
+        """
+        return float(self._prefix_risks(score_confidence_pairs).mean())
+
+    def selective_risk(
+        self, score_confidence_pairs: list[tuple[float, float]], coverage: float
+    ) -> float:
+        """Compute error among the most confident predictions.
+
+        Args:
+            score_confidence_pairs: Score and confidence pairs as in aurc.
+            coverage: Fraction to retain in (0, 1], rounded up to a whole
+                number of predictions.
+
+        Returns:
+            Expected error rate under uniform tie-breaking.
+        """
+        if not 0 < coverage <= 1:
+            raise ValueError("coverage must be in (0, 1].")
+        risks = self._prefix_risks(score_confidence_pairs)
+        return float(risks[int(np.ceil(coverage * len(risks))) - 1])
+
     def ece(self, score_confidence_pairs: list[tuple[float]]) -> float:
         """
         Calculate the expected calibration error. Can be used for meta-evaluation.

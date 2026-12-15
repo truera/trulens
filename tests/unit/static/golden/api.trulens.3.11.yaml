@@ -2739,6 +2739,7 @@ trulens.feedback.groundtruth.GroundTruthAggregator:
   __class__: pydantic._internal._model_construction.ModelMetaclass
   attributes:
     auc: builtins.function
+    aurc: builtins.function
     brier_score: builtins.function
     cohens_kappa: builtins.function
     custom_agg_funcs: typing.Dict[builtins.str, typing.Callable]
@@ -2753,6 +2754,7 @@ trulens.feedback.groundtruth.GroundTruthAggregator:
     precision: builtins.function
     recall: builtins.function
     register_custom_agg_func: builtins.function
+    selective_risk: builtins.function
     spearman_correlation: builtins.function
     tru_class_info: trulens.core.utils.pyschema.Class
     true_labels: typing.List[typing.Union[builtins.int, builtins.float]]
