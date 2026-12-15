@@ -1,6 +1,7 @@
 """LangGraph app instrumentation."""
 
 import dataclasses
+import functools
 import inspect
 from inspect import BoundArguments
 from inspect import Signature
@@ -16,6 +17,7 @@ from typing import (
     Union,
 )
 
+from opentelemetry.baggage import get_baggage
 from opentelemetry.trace import get_current_span
 from pydantic import Field
 from trulens.apps.langchain.tru_chain import TruChain
@@ -868,7 +870,7 @@ class TruGraph(TruChain):
             return original_generator
 
     @classmethod
-    def _instrument_streaming_method(cls, method_name):
+    def _instrument_streaming_method(cls, method_name, attributes=None):
         """Instrument a specific streaming method to capture node-by-node updates"""
 
         try:
@@ -913,13 +915,31 @@ class TruGraph(TruChain):
                     return instrumented_async_method
                 else:
 
-                    def instrumented_method(self, *args, **kwargs):
+                    @functools.wraps(original_method)
+                    def stream_node_updates(self, *args, **kwargs):
                         original_generator = original_method(
                             self, *args, **kwargs
                         )
                         return cls._wrap_stream_generator(
                             original_generator, is_async=False
                         )
+
+                    # A stream the caller starts directly needs a span of
+                    # its own to be the record root. Without one, every
+                    # node span becomes a separate record and the
+                    # recording's own record is never written. `invoke`
+                    # also streams through this method, inside its own
+                    # span, so a stream already in a record is not traced
+                    # again.
+                    traced_stream = instrument(
+                        span_type=SpanAttributes.SpanType.GRAPH_NODE,
+                        attributes=attributes,
+                    )(stream_node_updates)
+
+                    def instrumented_method(self, *args, **kwargs):
+                        if get_baggage(SpanAttributes.RECORD_ID) is None:
+                            return traced_stream(self, *args, **kwargs)
+                        return stream_node_updates(self, *args, **kwargs)
 
                     setattr(
                         instrumented_method,
@@ -1558,7 +1578,9 @@ class TruGraph(TruChain):
                 )
 
             for method_name in streaming_methods:
-                cls._instrument_streaming_method(method_name)
+                cls._instrument_streaming_method(
+                    method_name, attributes=pregel_attributes
+                )
                 logger.debug(
                     f"Applied streaming instrumentation to Pregel.{method_name}"
                 )

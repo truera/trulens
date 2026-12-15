@@ -166,6 +166,42 @@ class TestOtelTruGraph(tests.util.otel_tru_app_test_case.OtelTruAppTestCase):
         gc.collect()
         self.assertCollected(tru_recorder_ref)
 
+    def test_stream_is_one_record(self) -> None:
+        multi_agent_graph = self._create_simple_multi_agent()
+        tru_recorder = TruGraph(
+            multi_agent_graph,
+            app_name="Simple Multi-Agent",
+            app_version="v1",
+        )
+
+        with tru_recorder as recording:
+            chunks = list(
+                multi_agent_graph.stream({
+                    "messages": [HumanMessage(content="What is AI?", id="1")]
+                })
+            )
+
+        self.assertEqual(
+            [list(chunk) for chunk in chunks], [["researcher"], ["writer"]]
+        )
+        self.assertEqual(len(recording), 1)
+        events = self._get_events()
+        record_ids = {
+            attributes[SpanAttributes.RECORD_ID]
+            for attributes in events["record_attributes"]
+        }
+        self.assertEqual(record_ids, {recording[0].record_id})
+        record_roots = [
+            attributes
+            for attributes in events["record_attributes"]
+            if attributes[SpanAttributes.SPAN_TYPE]
+            == SpanAttributes.SpanType.RECORD_ROOT
+        ]
+        self.assertEqual(len(record_roots), 1)
+        self.assertEqual(
+            record_roots[0][SpanAttributes.RECORD_ROOT.INPUT], "What is AI?"
+        )
+
     def test_task_instrumentation(self) -> None:
         essay_writer = self._create_functional_api_graph_app()
 
