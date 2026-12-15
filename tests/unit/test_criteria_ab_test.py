@@ -49,6 +49,21 @@ def test_significance_consistent_shift_is_significant():
     assert sig["p_value"] < 0.05
 
 
+def test_print_comparison_keeps_score_shift_separate_from_winner(capsys):
+    a = [0.20, 0.25, 0.30, 0.35] * 5
+    b = [score + 0.5 for score in a]
+    report = CriteriaABTestReport("a", a, "b", b, expected=[0] * 11 + [1] * 9)
+
+    assert report.significance()["p_value"] < 0.05
+    report.print_comparison()
+
+    output = capsys.readouterr().out.splitlines()
+    assert "Winner: a (lower MAE vs ground truth)." in output
+    assert any(
+        line.startswith("Mean score difference (A - B):") for line in output
+    )
+
+
 def test_top_disagreements_orders_by_abs_difference():
     report = CriteriaABTestReport(
         "a",
