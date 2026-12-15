@@ -191,3 +191,39 @@ def test_plot_returns_matplotlib_figures() -> None:
     pyplot = pytest.importorskip("matplotlib.pyplot")
     for value in figures.values():
         pyplot.close(value)
+
+
+def test_guardrail_selection_freezes_threshold_before_holdout() -> None:
+    dev = AlignmentReport([0.2, 0.5, 0.8], [0, 0, 1], thresholds=[0.8])
+    holdout = AlignmentReport([0.5, 0.8], [1, 0])
+    result = dev.suggest_guardrail_threshold(holdout, max_error=0)
+    assert result.loc["current", "development_error"] == 0.5
+    assert result.loc["suggested", "threshold"] == 0.8
+    assert result.loc["suggested", "development_f1"] == 1
+    assert result.loc["suggested", "holdout_error"] == 1
+    assert result.loc["suggested", "holdout_f1"] == 0
+    assert result.loc["current", "holdout_f1"] == pytest.approx(2 / 3)
+
+    strict = dev.suggest_guardrail_threshold(holdout, strict=True)
+    assert strict.loc["suggested", "threshold"] == 0.5
+    assert strict.loc["current", "holdout_passed"] == 1
+
+
+def test_guardrail_selection_infeasible_and_empty_holdout_passes() -> None:
+    dev = AlignmentReport([0.6, 0.7], [1, 0], thresholds=[0.6, 0.9])
+    holdout = AlignmentReport([0.1], [1])
+    limited = dev.suggest_guardrail_threshold(holdout, max_error=0.2)
+    assert list(limited.index) == ["current"]
+    assert np.isnan(limited.loc["current", "holdout_error"])
+    tied = dev.suggest_guardrail_threshold(holdout)
+    assert tied.loc["suggested", "threshold"] == dev.threshold
+
+
+def test_guardrail_selection_requires_binary_labels_and_valid_limit() -> None:
+    dev = AlignmentReport([0.2], [0])
+    with pytest.raises(ValueError, match="binary"):
+        dev.suggest_guardrail_threshold(_report())
+    with pytest.raises(ValueError, match="separate"):
+        dev.suggest_guardrail_threshold(dev)
+    with pytest.raises(ValueError, match="max_error"):
+        dev.suggest_guardrail_threshold(_report(), max_error=1.1)
