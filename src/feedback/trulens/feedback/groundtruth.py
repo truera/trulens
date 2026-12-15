@@ -1226,6 +1226,25 @@ class GroundTruthAggregator(
 
         return matthews_corrcoef(y, x)
 
+    def _filter_nan_scores(
+        self, scores: list[float] | list[list]
+    ) -> tuple[list, list]:
+        """Drop pairs whose score is NaN so failed evaluations are not counted as 0."""
+        if not scores:
+            return [], []
+        if isinstance(scores[0], list):
+            scores = [score for score, _ in scores]
+        self._check_length(scores)
+        valid_pairs = [
+            (label, score)
+            for label, score in zip(self.true_labels, scores)
+            if not (isinstance(score, (float, np.floating)) and np.isnan(score))
+        ]
+        if not valid_pairs:
+            return [], []
+        valid_labels, valid_scores = zip(*valid_pairs)
+        return list(valid_labels), list(valid_scores)
+
     def cohens_kappa(
         self, scores: list[float] | list[list], threshold=0.5
     ) -> float:
@@ -1239,13 +1258,10 @@ class GroundTruthAggregator(
         Returns:
         - float: Cohen's Kappa score.
         """
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
+        true_labels, scores = self._filter_nan_scores(scores)
+        if not scores:
+            return np.nan
 
-        if len(self.true_labels) != len(scores):
-            raise ValueError(
-                "The length of true_labels and scores must be the same."
-            )
         #  convert to categorical if necessary
         if any(isinstance(score, float) for score in scores):
             # threshold at 0.5 for binary classification
@@ -1256,7 +1272,6 @@ class GroundTruthAggregator(
         # silently corrupt every other metric computed afterwards (e.g. mae,
         # brier_score) and make subsequent calls with a different threshold
         # no-ops since the labels would already be ints.
-        true_labels = self.true_labels
         if any(isinstance(label, float) for label in true_labels):
             true_labels = [
                 1 if label >= threshold else 0 for label in true_labels
@@ -1276,10 +1291,9 @@ class GroundTruthAggregator(
         Returns:
         - float: The recall score.
         """
-
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
-        self._check_length(scores)
+        true_labels, scores = self._filter_nan_scores(scores)
+        if not scores:
+            return np.nan
 
         # Convert scores to binary predictions based on the threshold
         predictions = [1 if score >= threshold else 0 for score in scores]
@@ -1287,12 +1301,12 @@ class GroundTruthAggregator(
         # Calculate true positives and false negatives
         true_positives = sum(
             1
-            for true, pred in zip(self.true_labels, predictions)
+            for true, pred in zip(true_labels, predictions)
             if true == 1 and pred == 1
         )
         false_negatives = sum(
             1
-            for true, pred in zip(self.true_labels, predictions)
+            for true, pred in zip(true_labels, predictions)
             if true == 1 and pred == 0
         )
 
@@ -1318,9 +1332,9 @@ class GroundTruthAggregator(
         Returns:
         - float: The precision score.
         """
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
-        self._check_length(scores)
+        true_labels, scores = self._filter_nan_scores(scores)
+        if not scores:
+            return np.nan
 
         # Convert scores to binary predictions based on the threshold
         predictions = [1 if score >= threshold else 0 for score in scores]
@@ -1328,12 +1342,12 @@ class GroundTruthAggregator(
         # Calculate true positives and false positives
         true_positives = sum(
             1
-            for true, pred in zip(self.true_labels, predictions)
+            for true, pred in zip(true_labels, predictions)
             if true == 1 and pred == 1
         )
         false_positives = sum(
             1
-            for true, pred in zip(self.true_labels, predictions)
+            for true, pred in zip(true_labels, predictions)
             if true == 0 and pred == 1
         )
 

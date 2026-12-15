@@ -1258,3 +1258,19 @@ class TestGroundTruthAggregator(TestCase):
             0.0,
             msg="f1 of a classifier that got everything wrong is a measured 0.0",
         )
+
+    def test_nan_scores_excluded_from_classification_metrics(self):
+        """NaN scores represent failed evaluations and must not be counted as 0."""
+        agg = GroundTruthAggregator(true_labels=[1, 1, 1, 0, 0, 0])
+        scores_with_nan = [0.9, np.nan, np.nan, 0.1, 0.1, 0.1]
+
+        self.assertEqual(agg.recall(scores_with_nan), 1.0)
+        self.assertEqual(agg.precision(scores_with_nan), 1.0)
+        self.assertEqual(agg.f1_score(scores_with_nan), 1.0)
+        self.assertEqual(agg.cohens_kappa(scores_with_nan), 1.0)
+
+        all_nan = [np.nan] * 6
+        self.assertTrue(np.isnan(agg.recall(all_nan)))
+        self.assertTrue(np.isnan(agg.precision(all_nan)))
+        self.assertTrue(np.isnan(agg.f1_score(all_nan)))
+        self.assertTrue(np.isnan(agg.cohens_kappa(all_nan)))
