@@ -1265,6 +1265,41 @@ class TestOtelInstrumentAsyncBehindDecorator(unittest.TestCase):
 
         self._assert_stream_protocol_forwarded(make_stream)
 
+    def test_sync_generator_function_forwards_protocol(self) -> None:
+        # `send`, `throw`, and `close` reach the inner generator, as they
+        # would without instrumentation.
+        events = []
+
+        @instrument()
+        def source():
+            try:
+                value = yield "ready"
+                events.append(("received", value))
+                try:
+                    yield value
+                except KeyError as e:
+                    events.append(("thrown", e.args[0]))
+                    yield "recovered"
+                yield "unreached"
+            finally:
+                events.append(("closed",))
+
+        stream = source()
+        self.assertEqual(next(stream), "ready")
+        self.assertEqual(stream.send("Kojikun"), "Kojikun")
+        self.assertEqual(stream.throw(KeyError("Nolan")), "recovered")
+        stream.close()
+
+        self.assertEqual(
+            events,
+            [("received", "Kojikun"), ("thrown", "Nolan"), ("closed",)],
+        )
+        spans = self.exporter.get_finished_spans()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual(
+            spans[0].attributes[SpanAttributes.GENERATION.CHUNKS_RECEIVED], 3
+        )
+
     def test_plain_async_function_unchanged(self) -> None:
         @instrument(span_type=SpanAttributes.SpanType.RETRIEVAL)
         async def retrieve(query: str) -> list:

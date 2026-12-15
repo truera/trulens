@@ -690,16 +690,35 @@ class instrument:
                         streamed = True
                         yield "is_generator"
                         ret = []
+                        # Forward `send`, `throw` and `close` to the inner
+                        # generator, so the stream behaves like the
+                        # generator itself.
+                        sent = None
+                        thrown: BaseException | None = None
                         while True:
                             with call.step():
                                 try:
-                                    curr = next(result)
+                                    if thrown is not None:
+                                        curr = result.throw(thrown)
+                                    elif sent is None:
+                                        curr = next(result)
+                                    else:
+                                        curr = result.send(sent)
                                 except StopIteration:
                                     break
                             if first_yield is None:
                                 first_yield = time.perf_counter()
                             ret.append(curr)
-                            yield curr
+                            try:
+                                sent = yield curr
+                            except GeneratorExit:
+                                with call.step():
+                                    result.close()
+                                raise
+                            except BaseException as e:
+                                thrown = e
+                            else:
+                                thrown = None
                     else:
                         yield "is_not_generator"
                         ret = result
