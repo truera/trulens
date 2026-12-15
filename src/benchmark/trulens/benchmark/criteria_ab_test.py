@@ -44,9 +44,6 @@ from trulens.feedback import groundtruth as feedback_groundtruth
 
 log = logging.getLogger(__name__)
 
-# Significance level below which the two variants are called different.
-SIGNIFICANCE_ALPHA = 0.05
-
 
 def _to_score(result: Any) -> float:
     if isinstance(result, tuple):
@@ -167,7 +164,7 @@ class CriteriaABTestReport:
         sig = self.significance()
         lines.append("")
         lines.append(
-            f"Mean difference (A - B): {sig['mean_difference']:+.3f}  "
+            f"Mean score difference (A - B): {sig['mean_difference']:+.3f}  "
             f"(permutation p = {sig['p_value']:.3f})"
         )
         disagreements = self.top_disagreements()
@@ -192,15 +189,7 @@ class CriteriaABTestReport:
                 "Tie: both variants have the same MAE vs ground truth."
             )
         else:
-            note = (
-                "significant"
-                if sig["p_value"] < SIGNIFICANCE_ALPHA
-                else "not significant"
-            )
-            lines.append(
-                f"Winner: {winner} (lower MAE vs ground truth; difference "
-                f"{note} at alpha={SIGNIFICANCE_ALPHA})."
-            )
+            lines.append(f"Winner: {winner} (lower MAE vs ground truth).")
         print("\n".join(lines))
 
 
