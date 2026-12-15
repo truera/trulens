@@ -156,6 +156,63 @@ def _mean_graded_score(scores: Iterable[float]) -> float:
     return float(np.mean(graded))
 
 
+_CJK_SENTENCE_END = "。！？"
+_CJK_OPENING_MARKS = "「『（《〈【〔“‘"
+_CJK_CLOSING_MARKS = "」』）》〉】〕”’"
+# Each closing mark and the opening mark it closes.
+_CJK_MATCHING_OPENER = dict(zip(_CJK_CLOSING_MARKS, _CJK_OPENING_MARKS))
+
+
+def _split_cjk_sentences(text: str) -> list[str]:
+    """Split text after Chinese and Japanese full-width sentence-final
+    punctuation that is not inside quotes or brackets.
+
+    `。`, `！` and `？` inside an open `「『（《〈【〔“‘` pair belong to a quoted
+    title or quoted speech (`影片《你好吗？》于去年上映。`,
+    `彼は「本当？」と聞いた。`), so they do not end the sentence. A closing mark
+    only closes the opening mark it pairs with, so a curly apostrophe inside a
+    title or quote (`《D’Arcy 去哪？》`) does not end it early. Closing marks
+    right after the punctuation stay with the sentence it ends.
+    """
+    parts: list[str] = []
+    start = 0
+    open_marks: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        index += 1
+        if char in _CJK_OPENING_MARKS:
+            open_marks.append(char)
+        elif char in _CJK_CLOSING_MARKS:
+            if open_marks and open_marks[-1] == _CJK_MATCHING_OPENER[char]:
+                open_marks.pop()
+        elif char in _CJK_SENTENCE_END and not open_marks:
+            while index < len(text) and text[index] in _CJK_SENTENCE_END:
+                index += 1
+            while index < len(text) and text[index] in _CJK_CLOSING_MARKS:
+                index += 1
+            parts.append(text[start:index])
+            start = index
+    parts.append(text[start:])
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _split_sentences(statement: str) -> list[str]:
+    """Split a statement into sentences for groundedness.
+
+    NLTK's Punkt splitter only ends a sentence at ASCII punctuation followed by
+    whitespace, so Chinese and Japanese text, which ends sentences with `。`,
+    `！` or `？` and no space, came back as a single sentence. Each Punkt
+    sentence is therefore also split after full-width sentence-final
+    punctuation outside quotes and brackets. Text without it is returned as
+    Punkt split it.
+    """
+    sentences: list[str] = []
+    for sentence in sent_tokenize(statement):
+        sentences.extend(_split_cjk_sentences(sentence))
+    return sentences
+
+
 _LIST_MARKER = re.compile(r"^\s*\d+[\.)]?\s*$")
 
 
@@ -3618,7 +3675,7 @@ class LLMProvider(core_provider.Provider):
 
         if use_sent_tokenize:
             nltk.download("punkt_tab", quiet=True)
-            hypotheses = sent_tokenize(statement)
+            hypotheses = _split_sentences(statement)
         else:
             llm_messages = [
                 {
@@ -3818,7 +3875,7 @@ class LLMProvider(core_provider.Provider):
         assert self.endpoint is not None, "Endpoint is not set."
         if use_sent_tokenize:
             nltk.download("punkt_tab", quiet=True)
-            hypotheses = sent_tokenize(statement)
+            hypotheses = _split_sentences(statement)
         else:
             llm_messages = [
                 {
