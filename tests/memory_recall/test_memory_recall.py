@@ -346,3 +346,41 @@ class TestConversationId:
         assert (
             gta_a.memory_recall("What happened?", ["Memory from conv B"]) == 0.0
         )
+
+    def test_memory_recall_fuzzy_one_to_one_matching(self):
+        provider = DummyProvider()
+        golden = [
+            {
+                "query": "prefs?",
+                "expected_memories": [
+                    "User prefers dark mode",
+                    "User prefers dark mode on mobile",
+                    "User likes Python",
+                ],
+            }
+        ]
+        gta = GroundTruthAgreement(golden, provider=provider)
+        score = gta.memory_recall(
+            "prefs?",
+            ["User prefers dark mode"],
+            similarity_threshold=0.7,
+        )
+        assert abs(score - 1 / 3) < 1e-9
+
+    def test_memory_recall_fuzzy_maximum_matching_order_invariant(self):
+        provider = DummyProvider()
+        golden = [
+            {
+                "query": "q",
+                "expected_memories": ["abcd", "abxy"],
+            }
+        ]
+        gta = GroundTruthAgreement(golden, provider=provider)
+        assert (
+            gta.memory_recall("q", ["abxd", "abce"], similarity_threshold=0.75)
+            == 1.0
+        )
+        assert (
+            gta.memory_recall("q", ["abce", "abxd"], similarity_threshold=0.75)
+            == 1.0
+        )
