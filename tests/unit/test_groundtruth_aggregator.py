@@ -1258,3 +1258,37 @@ class TestGroundTruthAggregator(TestCase):
             0.0,
             msg="f1 of a classifier that got everything wrong is a measured 0.0",
         )
+
+
+def test_risk_coverage_averages_tied_ranks():
+    agg = GroundTruthAggregator(true_labels=[1, 1, 1, 1])
+    pairs = [(0.5, 1), (0.2, 0), (1, 0), (0.1, -1)]
+    # Expected prefix errors are 0, 1/2, 1, 2.
+    assert agg.aurc(pairs) == pytest.approx((0 + 0.25 + 1 / 3 + 0.5) / 4)
+    for order in (pairs, pairs[::-1]):
+        assert agg.selective_risk(order, 0.26) == 0.25
+        assert agg.selective_risk(order, 1) == 0.5
+    assert agg.aurc([(s, 0) for s, _ in pairs]) == 0.5
+
+
+@pytest.mark.parametrize("coverage", [0, -0.1, 1.1, np.nan])
+def test_selective_risk_rejects_invalid_coverage(coverage):
+    with pytest.raises(ValueError, match="coverage"):
+        GroundTruthAggregator(true_labels=[0]).selective_risk(
+            [(0, 1)], coverage
+        )
+
+
+@pytest.mark.parametrize(
+    "labels,pairs",
+    [
+        ([], []),
+        ([1], []),
+        ([0.2], [(1, 1)]),
+        ([0], [(1, np.nan)]),
+        ([1], [(np.inf, 1)]),
+    ],
+)
+def test_aurc_rejects_invalid_inputs(labels, pairs):
+    with pytest.raises(ValueError):
+        GroundTruthAggregator(true_labels=labels).aurc(pairs)
