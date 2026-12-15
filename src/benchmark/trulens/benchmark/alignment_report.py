@@ -552,6 +552,77 @@ class AlignmentReport:
             ],
         )
 
+    def suggest_guardrail_threshold(
+        self,
+        holdout: AlignmentReport,
+        *,
+        strict: bool = False,
+        max_error: float | None = None,
+    ) -> pd.DataFrame:
+        """Compare the current cutoff with a development F1 optimum.
+
+        Use this report for development. Supply candidate cutoffs through
+        its thresholds argument. The current threshold is always included
+        and wins ties, followed by candidates in the supplied order.
+
+        Args:
+            holdout: Separate report on untouched examples. Both reports
+                require binary labels with 1 indicating a desirable pass.
+            strict: Use > for context_filter. The default uses >= for
+                block_input and block_output. Scores must be higher-is-better.
+            max_error: Optional empirical development error limit among
+                passes. This does not guarantee a holdout error rate.
+
+        Returns:
+            Current and suggested thresholds with development and holdout
+            pass counts, error rates and F1. Only the current row is returned
+            if no candidate passes any items within the requested limit.
+            Error is undefined for a cutoff with no passes.
+        """
+        if holdout is self:
+            raise ValueError("Supply a separate holdout report.")
+        if max_error is not None:
+            max_error = _coerce_threshold(max_error, name="max_error")
+        compare = np.greater if strict else np.greater_equal
+
+        def measure(
+            report: AlignmentReport, thresholds: list[float]
+        ) -> pd.DataFrame:
+            labels = report.true_labels
+            if not np.isin(labels, [0, 1]).all():
+                raise ValueError("Guardrail selection requires binary labels.")
+            positives = int(labels.sum())
+            rows = []
+            for threshold in thresholds:
+                passed = compare(report.predicted_scores, threshold)
+                count = int(passed.sum())
+                correct = int(labels[passed].sum())
+                rows.append({
+                    "threshold": threshold,
+                    "passed": count,
+                    "error": (count - correct) / count if count else np.nan,
+                    "f1": 2 * correct / (count + positives)
+                    if count + positives
+                    else 0.0,
+                })
+            return pd.DataFrame(rows).set_index("threshold")
+
+        candidates = list(dict.fromkeys([self.threshold, *self.thresholds]))
+        development = measure(self, candidates)
+        eligible = development["passed"] > 0
+        if max_error is not None:
+            eligible &= development["error"] <= max_error
+        selected = {"current": self.threshold}
+        if eligible.any():
+            selected["suggested"] = development.loc[eligible, "f1"].idxmax()
+
+        cutoffs = list(selected.values())
+        result = development.loc[cutoffs].add_prefix("development_")
+        held_out = measure(holdout, cutoffs).add_prefix("holdout_")
+        result = pd.concat([result, held_out], axis=1).reset_index()
+        result.index = list(selected)
+        return result
+
     def to_dataframe(self) -> dict[str, pd.DataFrame]:
         """Return report sections as pandas dataframes."""
 
