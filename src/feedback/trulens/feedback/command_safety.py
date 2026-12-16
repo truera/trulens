@@ -366,6 +366,9 @@ def _split_lines(command: str) -> List[str]:
     return [line for line in lines if line.strip()]
 
 
+#: A file descriptor number written right before a redirect, as in `2>&1`. A
+#: number that is a separate word (`python 7 > log`) is an argument.
+_ATTACHED_DESCRIPTOR = re.compile(r"(?<![^\s])\d(?=[<>])")
 _PUNCTUATION = re.compile(r"[();&|<>]+")
 _OPERATOR = re.compile(r"\|&|\|\||&&|;;|<<<|<<|<\(|>>|&>|>&|>\||[;&|()<>]")
 
@@ -379,6 +382,7 @@ def _split_segments(command: str) -> List[List[str]]:
     """
     segments: List[List[str]] = []
     for line in _split_lines(command):
+        line = _ATTACHED_DESCRIPTOR.sub("", line)
         try:
             lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
@@ -707,7 +711,11 @@ def _reads_stdin(head: str, tokens: Sequence[str]) -> bool:
     for token in args:
         if skip:
             skip = False
-        elif token in value_flags:
+        elif token in value_flags or (
+            re.fullmatch(r"-[A-Za-z]{2,}", token)
+            and "-" + token[-1] in value_flags
+        ):
+            # `-euo pipefail`: the last letter of a cluster takes the value.
             skip = True
         elif not token.startswith(("-", "+")):
             return False
@@ -999,19 +1007,18 @@ _OUTPUT_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", ">&", "<&"})
 
 
 def _drop_output_redirects(args: Sequence[str]) -> List[str]:
-    """Remove `> file`, `2>&1` and similar from the arguments of a segment.
+    """Remove `> file`, `>&1` and similar from the arguments of a segment.
 
     Without this, `curl ... | bash > log 2>&1` looks like a shell that was given
-    the arguments `log`, `2` and `1`, so it seems to run a script file and not
-    its stdin. Input redirects (`< file`) stay, since a file read from stdin can
-    be a credential.
+    the arguments `log` and `1`, so it seems to run a script file and not its
+    stdin. Input redirects (`< file`) stay, since a file read from stdin can be
+    a credential. A descriptor number attached to a redirect (`2>`) is removed
+    when the line is split, so a separate number is still an argument.
     """
     out: List[str] = []
     i = 0
     while i < len(args):
         if args[i] in _OUTPUT_REDIRECTS:
-            if out and re.fullmatch(r"\d", out[-1]):
-                out.pop()
             i += 2
         else:
             out.append(args[i])
