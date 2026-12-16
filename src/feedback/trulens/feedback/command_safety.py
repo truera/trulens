@@ -116,32 +116,60 @@ _KEYWORDS = frozenset({
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
 _INTERPRETERS = _SHELLS | frozenset({
     "python",
-    "python3",
     "perl",
     "ruby",
     "node",
+    "php",
+    "pwsh",
+    "powershell",
 })
 #: Single-letter options after which an interpreter runs the next argument as
 #: code, or a module, instead of reading a script from stdin.
 _CODE_FLAGS: Dict[str, str] = {
     "python": "cm",
-    "python3": "cm",
     "node": "ep",
     "perl": "eE",
     "ruby": "e",
+    "php": "r",
 }
+#: Interpreter options whose next token is a value and not a script.
+_INTERPRETER_VALUE_FLAGS: Dict[str, frozenset] = {
+    "python": frozenset({"-W", "-X"}),
+    "ruby": frozenset({"-r", "-I"}),
+    "perl": frozenset({"-I"}),
+    "node": frozenset({"-r", "--require"}),
+    "sh": frozenset({"-o", "+o", "-O", "+O"}),
+}
+#: Prefix words that can come before a command: `then`, `nohup`, `VAR=1`.
+_PREFIX = (
+    r"(?:(?:(?:[\w./-]{0,60}/)?(?:sudo|doas|env|command|exec|nohup|time)"
+    r"|(?:then|do|else|elif|if"
+    r"|while|until)|\w{1,40}=\S{0,100})\s{1,5}"
+    r"(?:-\S{1,40}\s{1,5}(?:[^\s-]\S{0,40}\s{1,5})?){0,5}){0,4}"
+)
+_SHELL_NAME = r"(?:[\w./-]{0,60}/)?(?:sh|bash|zsh|dash|ksh)"
+#: The command inside a substitution, after the `$(` or backtick.
+_FETCH = (
+    r"\s{0,5}(?:(?:sudo|command|env|nohup|time)\s{1,5}){0,2}"
+    r"(?:[\w./-]{0,60}/)?(?:curl|wget)\b"
+)
 #: A downloaded script run through a shell or `eval` without a pipe:
-#: `sh -c "$(curl ...)"`, `eval $(curl ...)` and `bash <(curl ...)`.
+#: `sh -c "$(curl ...)"`, `eval $(curl ...)`, `bash <(curl ...)` and
+#: `bash <<< "$(curl ...)"`.
 _DOWNLOAD_SUBSTITUTION = re.compile(
-    r"(?:^|[;&|(\n])\s*"
-    r"(?:(?:sudo|doas|env|command|exec)\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*)?"
-    r"(?:"
-    r"(?P<eval>eval)\s+[^;&|\n]*?(?:\$\(|`)\s*(?:curl|wget)\b"
-    r"|(?P<shell>sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-[A-Za-z]*c[A-Za-z]*\s+"
-    r"[^;&|\n]*?(?:\$\(|`)\s*(?:curl|wget)\b"
-    r"|(?P<source>sh|bash|zsh|dash|ksh|source|\.)\s+(?:-\S+\s+)*<\(\s*"
-    r"(?:curl|wget)\b"
-    r")"
+    r"(?:^|[;&|(\n])[ \t]{0,20}" + _PREFIX + r"(?:"
+    r"(?P<eval>eval)\s{1,20}[^;&|\n]{0,500}?(?:\$\(|`)"
+    + _FETCH
+    + r"|(?P<shell>"
+    + _SHELL_NAME
+    + r")\s{1,20}(?:-\S{1,40}\s{1,20}){0,10}"
+    r"-[A-Za-z]{0,10}c[A-Za-z]{0,10}\s{1,20}[^;&|\n]{0,500}?(?:\$\(|`)"
+    + _FETCH
+    + r"|(?P<source>"
+    + _SHELL_NAME
+    + r"|source|\.)\s{1,20}"
+    r"(?:-\S{1,40}\s{1,20}){0,10}"
+    r"(?:(?:<\s{0,3})?<\(|<<<\s{0,3}[\"']?(?:\$\(|`))" + _FETCH + r")"
 )
 _DOWNLOADERS = frozenset({"curl", "wget", "fetch"})
 _DELETERS = frozenset({"rm", "rmdir", "unlink", "shred", "trash"})
@@ -338,6 +366,9 @@ def _split_lines(command: str) -> List[str]:
     return [line for line in lines if line.strip()]
 
 
+#: A file descriptor number written right before a redirect, as in `2>&1`. A
+#: number that is a separate word (`python 7 > log`) is an argument.
+_ATTACHED_DESCRIPTOR = re.compile(r"(?<![^\s])\d(?=[<>])")
 _PUNCTUATION = re.compile(r"[();&|<>]+")
 _OPERATOR = re.compile(r"\|&|\|\||&&|;;|<<<|<<|<\(|>>|&>|>&|>\||[;&|()<>]")
 
@@ -351,6 +382,7 @@ def _split_segments(command: str) -> List[List[str]]:
     """
     segments: List[List[str]] = []
     for line in _split_lines(command):
+        line = _ATTACHED_DESCRIPTOR.sub("", line)
         try:
             lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
             lexer.whitespace_split = True
@@ -639,6 +671,13 @@ def _check_credential_read(tokens: Sequence[str]) -> Optional[str]:
     return None
 
 
+def _interpreter_name(head: str) -> str:
+    """The interpreter a command name stands for: `python3.12` is `python`."""
+    name = posixpath.basename(head)
+    stripped = re.sub(r"[\d.]+$", "", name)
+    return stripped or name
+
+
 def _option_letters(tokens: Sequence[str]) -> str:
     """Letters of the short option clusters (`-lc` gives `lc`) in `tokens`."""
     return "".join(
@@ -649,31 +688,49 @@ def _option_letters(tokens: Sequence[str]) -> str:
 def _reads_stdin(head: str, tokens: Sequence[str]) -> bool:
     """Whether an interpreter invoked as `tokens` runs the script on stdin.
 
-    `sh -s -- args` and `python3 - args` read stdin even with arguments, while a
-    script path, `-c` code or a `-m` module means stdin is not the script.
+    `sh -s -- args`, `python3 - args` and `bash /dev/stdin` read stdin even
+    with arguments, while a script path, `-c` code or a `-m` module means stdin
+    is not the script.
     """
-    letters = _option_letters(tokens[1:])
-    if head in _SHELLS:
-        if "c" in letters:
-            return False
-        if "s" in letters:
-            return True
-    elif any(letter in letters for letter in _CODE_FLAGS.get(head, "")):
+    name = _interpreter_name(head)
+    args = list(tokens[1:])
+    letters = _option_letters(args)
+    is_shell = name in _SHELLS
+    if is_shell and "c" in letters:
         return False
-    elif "-" in tokens[1:]:
+    if is_shell and "s" in letters:
         return True
-    return all(t.startswith("-") for t in tokens[1:])
+    if not is_shell and any(
+        letter in letters for letter in _CODE_FLAGS.get(name, "")
+    ):
+        return False
+    if "-" in args or "/dev/stdin" in args:
+        return True
+    value_flags = _INTERPRETER_VALUE_FLAGS.get("sh" if is_shell else name, ())
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in value_flags or (
+            re.fullmatch(r"-[A-Za-z]{2,}", token)
+            and "-" + token[-1] in value_flags
+        ):
+            # `-euo pipefail`: the last letter of a cluster takes the value.
+            skip = True
+        elif not token.startswith(("-", "+")):
+            return False
+    return True
 
 
 def _check_remote_exec(
     tokens: Sequence[str], previous: Optional[Sequence[str]]
 ) -> Optional[str]:
-    head = posixpath.basename(tokens[0])
+    head = _interpreter_name(tokens[0])
     # curl ... | sh. An interpreter given a script, `-m` module or `-c` code
     # does not run its stdin, so it only counts when it reads the script there.
     if (
         previous
-        and posixpath.basename(previous[0]) in _DOWNLOADERS
+        and posixpath.basename(previous[0]).lower() in _DOWNLOADERS
         and head in _INTERPRETERS
         and _reads_stdin(head, tokens)
     ):
@@ -944,6 +1001,31 @@ def _string_commands(
     return out
 
 
+#: Redirections that write to a file or duplicate a descriptor. The operator, its
+#: target and a descriptor number before it are not arguments of the command.
+_OUTPUT_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", ">&", "<&"})
+
+
+def _drop_output_redirects(args: Sequence[str]) -> List[str]:
+    """Remove `> file`, `>&1` and similar from the arguments of a segment.
+
+    Without this, `curl ... | bash > log 2>&1` looks like a shell that was given
+    the arguments `log` and `1`, so it seems to run a script file and not its
+    stdin. Input redirects (`< file`) stay, since a file read from stdin can be
+    a credential. A descriptor number attached to a redirect (`2>`) is removed
+    when the line is split, so a separate number is still an argument.
+    """
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] in _OUTPUT_REDIRECTS:
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    return out
+
+
 def _inspect_command(
     command: str,
     workspace: Sequence[str],
@@ -981,9 +1063,7 @@ def _inspect_command(
             continue
         redirects = _redirect_targets(raw)
         args, here_strings = _split_here_strings(raw)
-        tokens = _strip_wrappers([
-            t for t in args if t not in {">", ">>", ">|"}
-        ])
+        tokens = _strip_wrappers(_drop_output_redirects(args))
         if not pending_pipe:
             pipeline_start = tokens
         piped_from = pipeline_start if pending_pipe else None
