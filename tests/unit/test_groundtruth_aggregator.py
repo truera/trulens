@@ -1274,3 +1274,17 @@ class TestGroundTruthAggregator(TestCase):
         self.assertTrue(np.isnan(agg.precision(all_nan)))
         self.assertTrue(np.isnan(agg.f1_score(all_nan)))
         self.assertTrue(np.isnan(agg.cohens_kappa(all_nan)))
+
+        # NumPy array input should work without truth-value ambiguity
+        arr_with_nan = np.array(scores_with_nan, dtype=float)
+        self.assertEqual(agg.recall(arr_with_nan), 1.0)
+        self.assertEqual(agg.precision(arr_with_nan), 1.0)
+        self.assertEqual(agg.f1_score(arr_with_nan), 1.0)
+        self.assertEqual(agg.cohens_kappa(arr_with_nan), 1.0)
+
+        # Invalid inputs must still raise before NaN filtering
+        for fn in (agg.recall, agg.precision, agg.f1_score, agg.cohens_kappa):
+            with self.assertRaises(TypeError):
+                fn(None)
+            with self.assertRaises(ValueError):
+                fn([])

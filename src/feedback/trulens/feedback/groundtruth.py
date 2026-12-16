@@ -1230,16 +1230,29 @@ class GroundTruthAggregator(
         self, scores: list[float] | list[list]
     ) -> tuple[list, list]:
         """Drop pairs whose score is NaN so failed evaluations are not counted as 0."""
-        if not scores:
-            return [], []
-        if isinstance(scores[0], list):
+        if scores is None:
+            raise TypeError("scores must not be None")
+        if (
+            isinstance(scores, list)
+            and len(scores) > 0
+            and isinstance(scores[0], list)
+        ):
             scores = [score for score, _ in scores]
         self._check_length(scores)
+        if len(scores) == 0:
+            return [], []
         valid_pairs = [
             (label, score)
             for label, score in zip(self.true_labels, scores)
             if not (isinstance(score, (float, np.floating)) and np.isnan(score))
         ]
+        dropped = len(scores) - len(valid_pairs)
+        if dropped > 0:
+            logger.warning(
+                "Dropped %d of %d rows with NaN scores before computing metric.",
+                dropped,
+                len(scores),
+            )
         if not valid_pairs:
             return [], []
         valid_labels, valid_scores = zip(*valid_pairs)
