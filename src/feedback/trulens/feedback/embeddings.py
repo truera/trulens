@@ -41,7 +41,7 @@ class Embeddings(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
 
             embed_model = OpenAIEmbedding()
 
-            f_embed = Embedding(embed_model=embed_model)
+            f_embed = Embeddings(embed_model=embed_model)
             ```
 
         Args:
@@ -69,7 +69,7 @@ class Embeddings(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
 
             # Create the feedback function
             from trulens.core import Metric, Selector
-            f_embed = feedback.Embeddings(embed_model=embed_model)
+            f_embed = Embeddings(embed_model=embed_model)
             f_embed_dist = Metric(
                 implementation=f_embed.cosine_distance,
                 name="Cosine Distance",
@@ -122,7 +122,7 @@ class Embeddings(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
 
             # Create the feedback function
             from trulens.core import Metric, Selector
-            f_embed = feedback.Embeddings(embed_model=embed_model)
+            f_embed = Embeddings(embed_model=embed_model)
             f_embed_dist = Metric(
                 implementation=f_embed.manhattan_distance,
                 name="Manhattan Distance",
@@ -175,7 +175,7 @@ class Embeddings(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
 
             # Create the feedback function
             from trulens.core import Metric, Selector
-            f_embed = feedback.Embeddings(embed_model=embed_model)
+            f_embed = Embeddings(embed_model=embed_model)
             f_embed_dist = Metric(
                 implementation=f_embed.euclidean_distance,
                 name="Euclidean Distance",
