@@ -70,13 +70,6 @@ def _ratings_in_range(
     return found
 
 
-def _scale_range_pattern(min_score_val: int, max_score_val: int) -> str:
-    """Regex for a stated range of the rating scale, such as "0 to 3" or "0-3"."""
-    lo = re.escape(str(min_score_val))
-    hi = re.escape(str(max_score_val))
-    return rf"\b{lo}\s*(?:to|through|and|up to|\.\.\.?|[-‒-―])\s*{hi}\b"
-
-
 def _strip_scale_statement(
     s: str, min_score_val: int, max_score_val: int
 ) -> str:
@@ -101,7 +94,7 @@ def _strip_scale_statement(
     lo = re.escape(str(min_score_val))
     hi = re.escape(str(max_score_val))
     patterns = (
-        _scale_range_pattern(min_score_val, max_score_val),
+        rf"\b{lo}\s*(?:to|through|and|up to|\.\.\.?|[-‒-―])\s*{hi}\b",
         rf"\b{lo}\s*=",
         rf"\b{hi}\s*=",
     )
@@ -162,17 +155,11 @@ def re_configured_rating(
         not vals
         and considered is not s
         and not PATTERN_NUMBER.search(considered)
+        and len(PATTERN_NUMBER.findall(s)) == 1
     ):
-        # A stated range with nothing numeric after it holds no rating, and its
-        # bounds must not come back as candidates.
-        if re.search(
-            _scale_range_pattern(min_score_val, max_score_val),
-            s,
-            flags=re.IGNORECASE,
-        ):
-            raise ParseError(f"{min_score_val}-{max_score_val} rating", s)
-        # Only a legend such as "3 = highly relevant" was stripped, so fall back to
-        # the whole string rather than raising on text the old behaviour could read.
+        # Stripping took the only number. A lone legend entry such as
+        # "3 = highly relevant" is the rating, so read the whole string. With two
+        # or more numbers the stripped text was the scale, and it holds no rating.
         considered = s
         vals = _ratings_in_range(
             considered, min_score_val, max_score_val, allow_decimal
