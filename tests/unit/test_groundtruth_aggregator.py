@@ -1266,7 +1266,11 @@ class TestGroundTruthAggregator(TestCase):
 
         self.assertEqual(agg.recall(scores_with_nan), 1.0)
         self.assertEqual(agg.precision(scores_with_nan), 1.0)
-        self.assertEqual(agg.f1_score(scores_with_nan), 1.0)
+        with self.assertLogs(
+            "trulens.feedback.groundtruth", level="WARNING"
+        ) as cm:
+            self.assertEqual(agg.f1_score(scores_with_nan), 1.0)
+        self.assertEqual(len(cm.output), 1)
         self.assertEqual(agg.cohens_kappa(scores_with_nan), 1.0)
 
         all_nan = [np.nan] * 6

@@ -1293,6 +1293,58 @@ class GroundTruthAggregator(
         kappa = cohen_kappa_score(true_labels, scores)
         return kappa
 
+    @staticmethod
+    def _compute_recall(
+        true_labels: list, scores: list, threshold: float = 0.5
+    ) -> float:
+        if not scores:
+            return np.nan
+
+        predictions = [1 if score >= threshold else 0 for score in scores]
+
+        true_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 1
+        )
+        false_negatives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 0
+        )
+
+        # Undefined: the ground truth holds no positives, so there was nothing to recall.
+        if true_positives + false_negatives == 0:
+            return np.nan
+
+        return true_positives / (true_positives + false_negatives)
+
+    @staticmethod
+    def _compute_precision(
+        true_labels: list, scores: list, threshold: float = 0.5
+    ) -> float:
+        if not scores:
+            return np.nan
+
+        predictions = [1 if score >= threshold else 0 for score in scores]
+
+        true_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 1
+        )
+        false_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 0 and pred == 1
+        )
+
+        # Undefined: nothing was predicted positive, so there is nothing to be right about.
+        if true_positives + false_positives == 0:
+            return np.nan
+
+        return true_positives / (true_positives + false_positives)
+
     def recall(self, scores: list[float] | list[list], threshold=0.5):
         """
         Calculates recall given true labels and model-generated scores.
@@ -1305,34 +1357,7 @@ class GroundTruthAggregator(
         - float: The recall score.
         """
         true_labels, scores = self._filter_nan_scores(scores)
-        if not scores:
-            return np.nan
-
-        # Convert scores to binary predictions based on the threshold
-        predictions = [1 if score >= threshold else 0 for score in scores]
-
-        # Calculate true positives and false negatives
-        true_positives = sum(
-            1
-            for true, pred in zip(true_labels, predictions)
-            if true == 1 and pred == 1
-        )
-        false_negatives = sum(
-            1
-            for true, pred in zip(true_labels, predictions)
-            if true == 1 and pred == 0
-        )
-
-        # Handle the case where there are no actual positives to avoid division by zero
-        # Undefined: the ground truth holds no positives, so there was nothing to recall.
-        # Same reasoning as brier_score below: 0.0 here is indistinguishable
-        # from a measured zero once these are averaged across a run.
-        if true_positives + false_negatives == 0:
-            return np.nan
-
-        # Calculate recall
-        recall = true_positives / (true_positives + false_negatives)
-        return recall
+        return self._compute_recall(true_labels, scores, threshold)
 
     def precision(self, scores: list[float] | list[list], threshold=0.5):
         """
@@ -1346,34 +1371,7 @@ class GroundTruthAggregator(
         - float: The precision score.
         """
         true_labels, scores = self._filter_nan_scores(scores)
-        if not scores:
-            return np.nan
-
-        # Convert scores to binary predictions based on the threshold
-        predictions = [1 if score >= threshold else 0 for score in scores]
-
-        # Calculate true positives and false positives
-        true_positives = sum(
-            1
-            for true, pred in zip(true_labels, predictions)
-            if true == 1 and pred == 1
-        )
-        false_positives = sum(
-            1
-            for true, pred in zip(true_labels, predictions)
-            if true == 0 and pred == 1
-        )
-
-        # Handle the case where there are no predicted positives to avoid division by zero
-        # Undefined: nothing was predicted positive, so there is nothing to be right about.
-        # Same reasoning as brier_score below: 0.0 here is indistinguishable
-        # from a measured zero once these are averaged across a run.
-        if true_positives + false_positives == 0:
-            return np.nan
-
-        # Calculate precision
-        precision = true_positives / (true_positives + false_positives)
-        return precision
+        return self._compute_precision(true_labels, scores, threshold)
 
     def f1_score(self, scores: list[float] | list[list], threshold=0.5):
         """
@@ -1386,9 +1384,11 @@ class GroundTruthAggregator(
         Returns:
         - float: The F1 score.
         """
-        # Calculate precision and recall
-        precision = self.precision(scores, threshold)
-        recall = self.recall(scores, threshold)
+        true_labels, filtered_scores = self._filter_nan_scores(scores)
+        precision = self._compute_precision(
+            true_labels, filtered_scores, threshold
+        )
+        recall = self._compute_recall(true_labels, filtered_scores, threshold)
 
         # Handle the case where both precision and recall are zero to avoid division by zero
         if precision + recall == 0:
