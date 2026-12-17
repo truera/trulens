@@ -124,6 +124,34 @@ def test_re_configured_rating_raises_on_out_of_range_rating_after_scale(
         )
 
 
+# Raised in review on #3008: a stated range with no rating after it fell back to
+# the whole string, so its bounds came back and the floor won.
+no_rating_after_scale_data = [
+    ("On a scale of 0 to 3, the answer is excellent.", 0, 3),
+    ("Rating: 0 to 3", 0, 3),
+]
+
+
+@pytest.mark.parametrize(
+    "test_input,min_score_val,max_score_val", no_rating_after_scale_data
+)
+def test_re_configured_rating_raises_when_only_a_scale_is_stated(
+    test_input, min_score_val, max_score_val
+):
+    """The bounds of a stated range are not a rating."""
+
+    with pytest.raises(feedback_generated.ParseError):
+        feedback_generated.re_configured_rating(
+            test_input, min_score_val, max_score_val
+        )
+
+
+def test_re_configured_rating_reads_a_legend_only_answer():
+    """A judge that answers with a legend entry still gives that rating."""
+
+    assert feedback_generated.re_configured_rating("3 = highly relevant") == 3
+
+
 out_of_data = [
     ("The rating is 1 out of 3.", 1),
 ]
