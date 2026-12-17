@@ -1163,7 +1163,7 @@ class DB(serial_utils.SerialModel, abc.ABC, text_utils.WithIdentString):
                             "eval_root_id": record_attributes.get(
                                 SpanAttributes.EVAL.EVAL_ROOT_ID
                             ),
-                            "timestamp": record_data["ts"],
+                            "timestamp": event.start_timestamp,
                             "args_span_id": args_span_id,
                             "args_span_attribute": args_span_attribute,
                         }
@@ -1196,7 +1196,7 @@ class DB(serial_utils.SerialModel, abc.ABC, text_utils.WithIdentString):
                             "eval_root_id": record_attributes.get(
                                 SpanAttributes.EVAL.EVAL_ROOT_ID
                             ),
-                            "timestamp": record_data["ts"],
+                            "timestamp": event.start_timestamp,
                             "meta": {
                                 "explanation": record_attributes.get(
                                     SpanAttributes.EVAL.EXPLANATION
