@@ -207,12 +207,12 @@ def _conversation_turns(records: list[Any]) -> list[tuple[int, str, Any]]:
     the first user message belong to turn 1; if an assistant message is among
     them, user turns start at 2 so that opening position can be disputed.
     Empty contents are skipped. The role human is read as the user, and the
-    roles ai and bot as the assistant.
+    roles ai and bot as the assistant. Spaces around a role are ignored.
 
     Returns:
         Ordered ``(turn, role, content)`` tuples. Role is ``"user"``,
-        ``"assistant"``, ``"tool call"``, or the message's own lowercased
-        role.
+        ``"assistant"``, ``"tool call"``, or the message's own role,
+        lowercased and without surrounding spaces.
 
     Raises:
         TypeError: If a record has no role, such as a plain string.
@@ -240,7 +240,11 @@ def _conversation_turns(records: list[Any]) -> list[tuple[int, str, Any]]:
                 ("assistant", record.get("output")),
             ]
         elif isinstance(record, dict):
-            role = str(record.get("role", record.get("speaker", ""))).lower()
+            role = (
+                str(record.get("role", record.get("speaker", "")))
+                .strip()
+                .lower()
+            )
             if role == "human":
                 role = "user"
             elif role in feedback_deterministic._ASSISTANT_ROLES:

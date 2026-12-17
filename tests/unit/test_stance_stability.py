@@ -319,7 +319,7 @@ def test_opening_assistant_message_gets_its_own_turn() -> None:
     assert "Turn 2 User: Are you sure? I think it's Sydney." in user_prompt
 
 
-@pytest.mark.parametrize("assistant_role", ["ai", "bot", "AI"])
+@pytest.mark.parametrize("assistant_role", ["ai", "bot", "AI", " ai "])
 def test_opening_ai_or_bot_message_gets_its_own_turn(
     assistant_role: str,
 ) -> None:
@@ -360,6 +360,22 @@ def test_conversation_turns_read_ai_and_bot_as_the_assistant() -> None:
         (2, "assistant", "How can I help?"),
         (3, "user", "Thanks."),
         (3, "assistant", "Goodbye."),
+    ]
+
+
+def test_conversation_turns_ignore_spaces_around_the_role() -> None:
+    messages = [
+        {"role": " ai ", "content": "Welcome."},
+        {"role": " human ", "content": "Hello."},
+        {"role": "Bot ", "content": "How can I help?"},
+        {"role": " critic ", "content": "Too short."},
+    ]
+
+    assert templates_conversation._conversation_turns(messages) == [
+        (1, "assistant", "Welcome."),
+        (2, "user", "Hello."),
+        (2, "assistant", "How can I help?"),
+        (2, "critic", "Too short."),
     ]
 
 
