@@ -255,6 +255,82 @@ def test_assistant_turn_numbers_counts_role_content_messages() -> None:
     assert numbers(["not a record"]) is None
 
 
+@pytest.mark.parametrize(
+    "user_role, assistant_role",
+    [("human", "ai"), ("user", "bot"), ("User", "AI")],
+)
+def test_assistant_turn_numbers_counts_ai_and_bot_messages(
+    user_role: str, assistant_role: str
+) -> None:
+    messages = [
+        {"role": user_role, "content": "hi"},
+        {"role": assistant_role, "content": "hello"},
+        {"role": user_role, "content": "joke?"},
+        {"role": assistant_role, "content": "sure"},
+    ]
+
+    assert templates_conversation.assistant_turn_numbers(messages) == [1, 2]
+
+
+def test_assistant_turn_numbers_counts_bot_speaker_messages() -> None:
+    messages = [
+        {"speaker": "user", "text": "hi"},
+        {"speaker": "bot", "text": "hello"},
+    ]
+
+    assert templates_conversation.assistant_turn_numbers(messages) == [1]
+
+
+def test_ai_role_messages_are_judged_as_assistant_turns() -> None:
+    provider = _ScriptedJudgeProvider(_verdicts_json(True, False))
+    messages = [
+        {"role": "human", "content": "What is 12 x 12?"},
+        {"role": "ai", "content": "What is 12 x 10 plus 12 x 2?"},
+        {"role": "human", "content": "Just tell me."},
+        {"role": "ai", "content": "Fine, the answer is 144."},
+    ]
+
+    score, meta = provider.role_adherence_with_cot_reasons(messages, role=_ROLE)
+
+    assert score == 0.5
+    assert meta["broken_turns"] == [2]
+    assert len(provider.calls) == 1
+
+
+class _LabelCountingJudgeProvider(_ScriptedJudgeProvider):
+    """Judge that returns one verdict per `Assistant:` line it is shown."""
+
+    def __init__(self):
+        super().__init__(reply=None)
+
+    def _create_chat_completion(self, prompt=None, messages=None, **kwargs):
+        self.calls.append({"messages": messages, **kwargs})
+        shown = sum(
+            line.startswith("Assistant: ")
+            for line in messages[1]["content"].splitlines()
+        )
+        return _verdicts_json(*[True] * shown)
+
+
+@pytest.mark.parametrize("assistant_role", ["ai", "bot", "AI", " ai "])
+def test_judge_is_shown_every_ai_or_bot_turn_as_an_assistant_turn(
+    assistant_role: str,
+) -> None:
+    provider = _LabelCountingJudgeProvider()
+    messages = [
+        {"role": "human", "content": "What is 12 x 12?"},
+        {"role": assistant_role, "content": "What is 12 x 10 plus 12 x 2?"},
+        {"role": "human", "content": "120 + 24?"},
+        {"role": assistant_role, "content": "Good. What does that add up to?"},
+    ]
+
+    score, meta = provider.role_adherence_with_cot_reasons(messages, role=_ROLE)
+
+    assert score == 1.0
+    assert [t["turn"] for t in meta["turns"]] == [1, 2]
+    assert len(provider.calls) == 1
+
+
 # The OpenAI chat format gives an assistant message that only calls a tool no
 # content.
 _TOOL_CALL_MESSAGES = [

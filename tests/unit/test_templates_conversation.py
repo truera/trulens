@@ -210,6 +210,26 @@ def test_conversation_to_prompt_skips_messages_without_content(
     )
 
 
+@pytest.mark.parametrize("assistant_role", ["ai", "bot", "AI"])
+def test_conversation_to_prompt_writes_ai_and_bot_messages_as_the_assistant(
+    assistant_role: str,
+) -> None:
+    messages = [
+        {"role": "human", "content": "Plan a day"},
+        {"role": assistant_role, "content": "Start early.\nNote: book ahead."},
+        {"speaker": assistant_role, "text": "Anything else?"},
+        {"role": "critic", "content": "Too short."},
+    ]
+
+    assert templates_conversation.conversation_to_prompt(messages) == (
+        "Human: Plan a day\n"
+        "Assistant: Start early.\n"
+        "  Note: book ahead.\n"
+        "Assistant: Anything else?\n"
+        "Critic: Too short."
+    )
+
+
 def test_conversation_to_prompt_accepts_none_tool_calls() -> None:
     records = [{"input": "Hi", "output": "Hello", "tool_calls": None}]
 

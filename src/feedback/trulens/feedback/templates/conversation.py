@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, ClassVar
 
+from trulens.feedback import deterministic as feedback_deterministic
 from trulens.feedback.templates.base import LIKERT_0_3_PROMPT
 from trulens.feedback.templates.base import CriteriaOutputSpaceMixin
 from trulens.feedback.templates.base import OutputSpace
@@ -27,7 +28,9 @@ def conversation_to_prompt(records: list[Any] | str) -> str:
     """Serialize conversation records or messages into a transcript.
 
     Role/content messages without text, such as an assistant message that
-    only calls a tool, are left out.
+    only calls a tool, are left out. Messages with the role ai or bot are
+    written as `Assistant:`, so the transcript shows the same assistant turns
+    that `assistant_turn_numbers` counts.
     """
     if isinstance(records, str):
         return records
@@ -63,6 +66,11 @@ def conversation_to_prompt(records: list[Any] | str) -> str:
             )
             if content is None or not str(content).strip():
                 continue
+            if (
+                str(role).strip().lower()
+                in feedback_deterministic._ASSISTANT_ROLES
+            ):
+                role = "assistant"
             transcript_lines.append(f"{str(role).capitalize()}: {content}")
         else:
             transcript_lines.append(f"Turn {idx}: {record!s}")
@@ -109,7 +117,9 @@ def assistant_turn_numbers(records: list[Any] | str) -> list[int] | None:
     (`Turn 2 Assistant: ...`). Role/content messages are not numbered in the
     transcript, so their assistant messages are numbered 1, 2, 3, ... in order
     of appearance; the role adherence prompt asks the judge to do the same.
-    Messages without text are skipped, as they are in the transcript.
+    The roles assistant, ai and bot are the assistant, as they are for
+    `conversation_repetition`. Messages without text are skipped, as they are
+    in the transcript.
 
     Returns `None` when the assistant turns cannot be counted: a transcript
     string, a list that mixes the two styles, or items of another shape.
@@ -138,7 +148,8 @@ def assistant_turn_numbers(records: list[Any] | str) -> list[int] | None:
                 "content", record.get("text", record.get("message"))
             )
             if (
-                str(role).strip().lower() == "assistant"
+                str(role).strip().lower()
+                in feedback_deterministic._ASSISTANT_ROLES
                 and content is not None
                 and str(content).strip()
             ):
@@ -195,12 +206,13 @@ def _conversation_turns(records: list[Any]) -> list[tuple[int, str, Any]]:
     messages belong to the turn of the latest user message. Messages before
     the first user message belong to turn 1; if an assistant message is among
     them, user turns start at 2 so that opening position can be disputed.
-    Empty contents are skipped.
+    Empty contents are skipped. The role human is read as the user, and the
+    roles ai and bot as the assistant. Spaces around a role are ignored.
 
     Returns:
         Ordered ``(turn, role, content)`` tuples. Role is ``"user"``,
-        ``"assistant"``, ``"tool call"``, or the message's own lowercased
-        role.
+        ``"assistant"``, ``"tool call"``, or the message's own role,
+        lowercased and without surrounding spaces.
 
     Raises:
         TypeError: If a record has no role, such as a plain string.
@@ -228,9 +240,15 @@ def _conversation_turns(records: list[Any]) -> list[tuple[int, str, Any]]:
                 ("assistant", record.get("output")),
             ]
         elif isinstance(record, dict):
-            role = str(record.get("role", record.get("speaker", ""))).lower()
+            role = (
+                str(record.get("role", record.get("speaker", "")))
+                .strip()
+                .lower()
+            )
             if role == "human":
                 role = "user"
+            elif role in feedback_deterministic._ASSISTANT_ROLES:
+                role = "assistant"
             if role == "user":
                 user_messages += 1
             elif role == "assistant" and not user_messages:
