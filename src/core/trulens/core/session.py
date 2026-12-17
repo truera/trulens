@@ -1238,16 +1238,24 @@ class TruSession(
         )
         dataset_id = self.connector.db.insert_dataset(dataset=dataset)
 
+        def optional_value(row: pandas.Series, column: str) -> Any:
+            # Pandas represents empty cells as NaN or NA, which the optional
+            # fields of GroundTruth do not accept.
+            value = row.get(column, None)
+            if pandas.api.types.is_scalar(value) and pandas.isna(value):
+                return None
+            return value
+
         buffer = []
 
         for _, row in ground_truth_df.iterrows():
             ground_truth = groundtruth_schema.GroundTruth(
                 dataset_id=dataset_id,
                 query=row["query"],
-                query_id=row.get("query_id", None),
-                expected_response=row.get("expected_response", None),
-                expected_chunks=row.get("expected_chunks", None),
-                meta=row.get("meta", None),
+                query_id=optional_value(row, "query_id"),
+                expected_response=optional_value(row, "expected_response"),
+                expected_chunks=optional_value(row, "expected_chunks"),
+                meta=optional_value(row, "meta"),
             )
             buffer.append(ground_truth)
 
