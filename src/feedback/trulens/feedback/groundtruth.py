@@ -972,6 +972,15 @@ class GroundTruthAgreement(
         Returns:
             float: Recall score between 0.0 and 1.0, or np.nan if no
                 ground truth found for the given query.
+
+        Note:
+            For ``similarity_threshold == 1.0`` (default), matching runs in
+            ``O(E + R)`` time via set intersection. For fuzzy matching
+            (``similarity_threshold < 1.0``), maximum one-to-one bipartite
+            matching runs in ``O(E * R)`` time (worst-case ``O(E * (E + R))``
+            for augmenting-path DFS) and recurses up to ``E`` expected
+            memories deep, so very large fuzzy-match workloads (thousands of
+            near-identical candidates) may hit Python's recursion limit.
         """
         if not 0.0 < similarity_threshold <= 1.0:
             raise ValueError(
@@ -990,15 +999,39 @@ class GroundTruthAgreement(
         if not retrieved_memories:
             return 0.0
 
-        # Deduplicate expected memories to avoid double-counting
+        # Deduplicate expected memories and compute maximum one-to-one
+        # bipartite matching so a single retrieved memory cannot be credited
+        # to multiple expected memories.
         unique_expected = list(dict.fromkeys(expected))
-        matched = 0
-        for exp_mem in unique_expected:
-            for ret_mem in retrieved_memories:
-                if self._is_similar(exp_mem, ret_mem, similarity_threshold):
-                    matched += 1
-                    break
+        if similarity_threshold == 1.0:
+            matched = len(set(unique_expected) & set(retrieved_memories))
+            return matched / len(unique_expected)
 
+        adj = [
+            [
+                j
+                for j, ret_mem in enumerate(retrieved_memories)
+                if self._is_similar(exp_mem, ret_mem, similarity_threshold)
+            ]
+            for exp_mem in unique_expected
+        ]
+        matched_to: dict[int, int] = {}
+
+        def _try_match(exp_idx: int, visited: set[int]) -> bool:
+            for ret_idx in adj[exp_idx]:
+                if ret_idx in visited:
+                    continue
+                visited.add(ret_idx)
+                if ret_idx not in matched_to or _try_match(
+                    matched_to[ret_idx], visited
+                ):
+                    matched_to[ret_idx] = exp_idx
+                    return True
+            return False
+
+        matched = sum(
+            1 for i in range(len(unique_expected)) if _try_match(i, set())
+        )
         return matched / len(unique_expected)
 
     def memory_mrr(
