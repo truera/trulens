@@ -972,6 +972,15 @@ class GroundTruthAgreement(
         Returns:
             float: Recall score between 0.0 and 1.0, or np.nan if no
                 ground truth found for the given query.
+
+        Note:
+            For ``similarity_threshold == 1.0`` (default), matching runs in
+            ``O(E + R)`` time via set intersection. For fuzzy matching
+            (``similarity_threshold < 1.0``), maximum one-to-one bipartite
+            matching runs in ``O(E * R)`` time (worst-case ``O(E * (E + R))``
+            for augmenting-path DFS) and recurses up to ``E`` expected
+            memories deep, so very large fuzzy-match workloads (thousands of
+            near-identical candidates) may hit Python's recursion limit.
         """
         if not 0.0 < similarity_threshold <= 1.0:
             raise ValueError(
@@ -994,6 +1003,10 @@ class GroundTruthAgreement(
         # bipartite matching so a single retrieved memory cannot be credited
         # to multiple expected memories.
         unique_expected = list(dict.fromkeys(expected))
+        if similarity_threshold == 1.0:
+            matched = len(set(unique_expected) & set(retrieved_memories))
+            return matched / len(unique_expected)
+
         adj = [
             [
                 j
