@@ -1226,6 +1226,38 @@ class GroundTruthAggregator(
 
         return matthews_corrcoef(y, x)
 
+    def _filter_nan_scores(
+        self, scores: list[float] | list[list]
+    ) -> tuple[list, list]:
+        """Drop pairs whose score is NaN so failed evaluations are not counted as 0."""
+        if scores is None:
+            raise TypeError("scores must not be None")
+        if (
+            isinstance(scores, list)
+            and len(scores) > 0
+            and isinstance(scores[0], list)
+        ):
+            scores = [score for score, _ in scores]
+        self._check_length(scores)
+        if len(scores) == 0:
+            return [], []
+        valid_pairs = [
+            (label, score)
+            for label, score in zip(self.true_labels, scores)
+            if not (isinstance(score, (float, np.floating)) and np.isnan(score))
+        ]
+        dropped = len(scores) - len(valid_pairs)
+        if dropped > 0:
+            logger.warning(
+                "Dropped %d of %d rows with NaN scores before computing metric.",
+                dropped,
+                len(scores),
+            )
+        if not valid_pairs:
+            return [], []
+        valid_labels, valid_scores = zip(*valid_pairs)
+        return list(valid_labels), list(valid_scores)
+
     def cohens_kappa(
         self, scores: list[float] | list[list], threshold=0.5
     ) -> float:
@@ -1239,13 +1271,10 @@ class GroundTruthAggregator(
         Returns:
         - float: Cohen's Kappa score.
         """
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
+        true_labels, scores = self._filter_nan_scores(scores)
+        if not scores:
+            return np.nan
 
-        if len(self.true_labels) != len(scores):
-            raise ValueError(
-                "The length of true_labels and scores must be the same."
-            )
         #  convert to categorical if necessary
         if any(isinstance(score, float) for score in scores):
             # threshold at 0.5 for binary classification
@@ -1256,7 +1285,6 @@ class GroundTruthAggregator(
         # silently corrupt every other metric computed afterwards (e.g. mae,
         # brier_score) and make subsequent calls with a different threshold
         # no-ops since the labels would already be ints.
-        true_labels = self.true_labels
         if any(isinstance(label, float) for label in true_labels):
             true_labels = [
                 1 if label >= threshold else 0 for label in true_labels
@@ -1264,6 +1292,58 @@ class GroundTruthAggregator(
 
         kappa = cohen_kappa_score(true_labels, scores)
         return kappa
+
+    @staticmethod
+    def _compute_recall(
+        true_labels: list, scores: list, threshold: float = 0.5
+    ) -> float:
+        if not scores:
+            return np.nan
+
+        predictions = [1 if score >= threshold else 0 for score in scores]
+
+        true_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 1
+        )
+        false_negatives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 0
+        )
+
+        # Undefined: the ground truth holds no positives, so there was nothing to recall.
+        if true_positives + false_negatives == 0:
+            return np.nan
+
+        return true_positives / (true_positives + false_negatives)
+
+    @staticmethod
+    def _compute_precision(
+        true_labels: list, scores: list, threshold: float = 0.5
+    ) -> float:
+        if not scores:
+            return np.nan
+
+        predictions = [1 if score >= threshold else 0 for score in scores]
+
+        true_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 1 and pred == 1
+        )
+        false_positives = sum(
+            1
+            for true, pred in zip(true_labels, predictions)
+            if true == 0 and pred == 1
+        )
+
+        # Undefined: nothing was predicted positive, so there is nothing to be right about.
+        if true_positives + false_positives == 0:
+            return np.nan
+
+        return true_positives / (true_positives + false_positives)
 
     def recall(self, scores: list[float] | list[list], threshold=0.5):
         """
@@ -1276,36 +1356,8 @@ class GroundTruthAggregator(
         Returns:
         - float: The recall score.
         """
-
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
-        self._check_length(scores)
-
-        # Convert scores to binary predictions based on the threshold
-        predictions = [1 if score >= threshold else 0 for score in scores]
-
-        # Calculate true positives and false negatives
-        true_positives = sum(
-            1
-            for true, pred in zip(self.true_labels, predictions)
-            if true == 1 and pred == 1
-        )
-        false_negatives = sum(
-            1
-            for true, pred in zip(self.true_labels, predictions)
-            if true == 1 and pred == 0
-        )
-
-        # Handle the case where there are no actual positives to avoid division by zero
-        # Undefined: the ground truth holds no positives, so there was nothing to recall.
-        # Same reasoning as brier_score below: 0.0 here is indistinguishable
-        # from a measured zero once these are averaged across a run.
-        if true_positives + false_negatives == 0:
-            return np.nan
-
-        # Calculate recall
-        recall = true_positives / (true_positives + false_negatives)
-        return recall
+        true_labels, scores = self._filter_nan_scores(scores)
+        return self._compute_recall(true_labels, scores, threshold)
 
     def precision(self, scores: list[float] | list[list], threshold=0.5):
         """
@@ -1318,35 +1370,8 @@ class GroundTruthAggregator(
         Returns:
         - float: The precision score.
         """
-        if isinstance(scores[0], list):
-            scores = [score for score, _ in scores]
-        self._check_length(scores)
-
-        # Convert scores to binary predictions based on the threshold
-        predictions = [1 if score >= threshold else 0 for score in scores]
-
-        # Calculate true positives and false positives
-        true_positives = sum(
-            1
-            for true, pred in zip(self.true_labels, predictions)
-            if true == 1 and pred == 1
-        )
-        false_positives = sum(
-            1
-            for true, pred in zip(self.true_labels, predictions)
-            if true == 0 and pred == 1
-        )
-
-        # Handle the case where there are no predicted positives to avoid division by zero
-        # Undefined: nothing was predicted positive, so there is nothing to be right about.
-        # Same reasoning as brier_score below: 0.0 here is indistinguishable
-        # from a measured zero once these are averaged across a run.
-        if true_positives + false_positives == 0:
-            return np.nan
-
-        # Calculate precision
-        precision = true_positives / (true_positives + false_positives)
-        return precision
+        true_labels, scores = self._filter_nan_scores(scores)
+        return self._compute_precision(true_labels, scores, threshold)
 
     def f1_score(self, scores: list[float] | list[list], threshold=0.5):
         """
@@ -1359,9 +1384,11 @@ class GroundTruthAggregator(
         Returns:
         - float: The F1 score.
         """
-        # Calculate precision and recall
-        precision = self.precision(scores, threshold)
-        recall = self.recall(scores, threshold)
+        true_labels, filtered_scores = self._filter_nan_scores(scores)
+        precision = self._compute_precision(
+            true_labels, filtered_scores, threshold
+        )
+        recall = self._compute_recall(true_labels, filtered_scores, threshold)
 
         # Handle the case where both precision and recall are zero to avoid division by zero
         if precision + recall == 0:
