@@ -244,9 +244,10 @@ class SamplingController:
                 EvalDecisionReason.NOT_SAMPLED,
             )
 
-        # 3) Throttle.
+        # 3) Throttle. The slot is taken below, once the budget has passed
+        #    too: a record skipped for cost is not an evaluation.
+        now = datetime.datetime.now(tz=datetime.timezone.utc).timestamp()
         if self._config.throttle is not None:
-            now = datetime.datetime.now(tz=datetime.timezone.utc).timestamp()
             cutoff = now - 60.0
             # Purge old entries.
             while self._eval_timestamps and self._eval_timestamps[0] < cutoff:
@@ -257,7 +258,6 @@ class SamplingController:
                     rate,
                     EvalDecisionReason.THROTTLED,
                 )
-            self._eval_timestamps.append(now)
 
         # 4) Cost budget.
         if self._config.cost_budget is not None:
@@ -269,6 +269,8 @@ class SamplingController:
                     EvalDecisionReason.OVER_BUDGET,
                 )
 
+        if self._config.throttle is not None:
+            self._eval_timestamps.append(now)
         return self._decision(True, rate, EvalDecisionReason.EVALUATED)
 
     def _resolve_rate(self, app_name: Optional[str]) -> Optional[float]:
