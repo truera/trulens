@@ -331,12 +331,15 @@ def test_default_model_id_is_amazon_nova():
         "global.openai.gpt-6-astra",
         "us.openai.gpt-5.6-sol",
         "openai.gpt-oss-120b-1:0",
+        "deepseek.v3.2",
+        "deepseek.v3-v1:0",
+        "qwen.qwen3-coder-next",
     ],
 )
 def test_openai_request_shape(model_id):
-    """OpenAI models get a Chat Completions body with `max_completion_tokens`
-    and no sampling params: GPT-5.6 and GPT-6 reject `max_tokens` and any
-    `temperature` other than the default."""
+    """OpenAI, DeepSeek V3 and Qwen models get a Chat Completions body with
+    `max_completion_tokens` and no sampling params: GPT-5.6 and GPT-6 reject
+    `max_tokens` and any `temperature` other than the default."""
     messages = [
         {"role": "system", "content": "be terse"},
         {"role": "user", "content": "hi"},

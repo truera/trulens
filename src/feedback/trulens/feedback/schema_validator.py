@@ -97,10 +97,13 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
                 f"Invalid JSON schema provided: {exc.message}"
             ) from exc
 
-    def _validate_with_pydantic(self, data: Any) -> tuple[bool, str | None]:
+    def _validate_with_pydantic(self, output: str) -> tuple[bool, str | None]:
         model_cls = cast(type[pydantic.BaseModel], self._schema)
         try:
-            model_cls.model_validate(data)
+            # Validate the JSON text, not the objects `json.loads` built from
+            # it: a strict model accepts a string for an enum, a datetime or a
+            # UUID, and an array for a tuple, only in JSON mode.
+            model_cls.model_validate_json(output)
             return True, None
         except pydantic.ValidationError as exc:
             errors = "; ".join(
@@ -125,7 +128,7 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
         if isinstance(self._schema, dict):
             ok, error_msg = self._validate_with_jsonschema(data)
         else:
-            ok, error_msg = self._validate_with_pydantic(data)
+            ok, error_msg = self._validate_with_pydantic(output)
 
         if ok:
             return 1.0, {"explanation": "Output conforms to the schema."}

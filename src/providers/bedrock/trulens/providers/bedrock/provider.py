@@ -20,6 +20,23 @@ _CLAUDE_NO_TEMPERATURE_PREFIXES = (
     "anthropic.claude-fable-5",
 )
 
+# Mistral models that still use the legacy text-completion schema (`prompt` in,
+# `outputs[0].text` out). Every other `mistral.*` model (Mistral Large 3,
+# Ministral 3, Magistral, ...) uses the chat schema (`messages` in,
+# `choices[0].message.content` out).
+_MISTRAL_LEGACY_PREFIXES = (
+    "mistral.mistral-7b",
+    "mistral.mixtral",
+    "mistral.mistral-large-2402",
+    "mistral.mistral-small-2402",
+)
+
+# Model families that take the OpenAI Chat Completions body (`messages` in,
+# `choices[0].message.content` out), matched after the region prefix is
+# stripped. DeepSeek-R1 uses a text-completion body instead, so only the
+# DeepSeek V3 models are listed.
+_CHAT_COMPLETIONS_PREFIXES = ("openai", "deepseek.v3", "qwen")
+
 
 class Bedrock(llm_provider.LLMProvider):
     """A set of AWS Feedback Functions.
@@ -173,6 +190,17 @@ class Bedrock(llm_provider.LLMProvider):
                 "maxTokens": 8191,
             })
 
+        elif base_model_id.startswith("mistral") and not (
+            base_model_id.startswith(_MISTRAL_LEGACY_PREFIXES)
+        ):
+            body = json.dumps({
+                "messages": messages
+                or [{"role": "user", "content": messages_str}],
+                "temperature": 0,
+                "top_p": 1,
+                "max_tokens": 4095,
+            })
+
         elif base_model_id.startswith("mistral"):
             body = json.dumps({
                 "prompt": messages_str,
@@ -189,7 +217,7 @@ class Bedrock(llm_provider.LLMProvider):
                 "max_gen_len": 2047,
             })
 
-        elif base_model_id.startswith("openai"):
+        elif base_model_id.startswith(_CHAT_COMPLETIONS_PREFIXES):
             # OpenAI models take the Chat Completions body. GPT-5.6 and GPT-6
             # reject `max_tokens` and any `temperature` other than the default.
             body = json.dumps({
@@ -238,6 +266,12 @@ class Bedrock(llm_provider.LLMProvider):
                 "generations"
             )[0]["text"]
 
+        elif base_model_id.startswith("mistral") and not (
+            base_model_id.startswith(_MISTRAL_LEGACY_PREFIXES)
+        ):
+            response_body = json.loads(response.get("body").read())["choices"][
+                0
+            ]["message"]["content"]
         elif base_model_id.startswith("mistral"):
             response_body = json.loads(response.get("body").read()).get(
                 "outputs"
@@ -254,7 +288,7 @@ class Bedrock(llm_provider.LLMProvider):
                 .get("data")
                 .get("text")
             )
-        elif base_model_id.startswith("openai"):
+        elif base_model_id.startswith(_CHAT_COMPLETIONS_PREFIXES):
             response_body = json.loads(response.get("body").read())["choices"][
                 0
             ]["message"]["content"]

@@ -1,8 +1,10 @@
 """LangChain app instrumentation."""
 
+import functools
 from inspect import BoundArguments
 from inspect import Signature
 import logging
+import operator
 from pprint import PrettyPrinter
 from typing import (
     Any,
@@ -1018,6 +1020,21 @@ class TruChain(core_app.App):
         signature `sig` after it is called with the given `bindings` and has
         returned `ret`.
         """
+
+        # For `stream`/`astream`, `ret` is the list of chunks the caller
+        # consumed: pieces of one output, which LangChain rebuilds by adding
+        # them up (strings concatenate, `AIMessageChunk`s merge). Do the same
+        # before reading the output; read as a list, only the last chunk is
+        # kept.
+        if (
+            getattr(func, "__name__", None) in ("stream", "astream")
+            and isinstance(ret, list)
+            and len(ret) > 0
+        ):
+            if all(isinstance(chunk, str) for chunk in ret):
+                ret = "".join(ret)
+            elif all(isinstance(chunk, AIMessageChunk) for chunk in ret):
+                ret = functools.reduce(operator.add, ret)
 
         # Preserve simple JSON-friendly returns (strings, numbers, etc.) verbatim.
         if isinstance(ret, serial_utils.JSON_BASES):

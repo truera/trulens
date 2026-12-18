@@ -115,6 +115,28 @@ def test_conversation_to_prompt_records() -> None:
     )
 
 
+def test_conversation_to_prompt_indents_the_rest_of_a_multiline_message() -> (
+    None
+):
+    # Indenting a message's later lines keeps one such as `Note: ...` from
+    # reading as another speaker's line.
+    records = [
+        {"input": "Plan a day", "output": "Start early.\nNote: book ahead."},
+    ]
+    messages = [
+        {"role": "assistant", "content": "Start early.\nNote: book ahead."},
+        {"role": "critic", "content": "Too short."},
+    ]
+
+    assert templates_conversation.conversation_to_prompt(records) == (
+        "Turn 1 User: Plan a day\nTurn 1 Assistant: Start early.\n"
+        "  Note: book ahead."
+    )
+    assert templates_conversation.conversation_to_prompt(messages) == (
+        "Assistant: Start early.\n  Note: book ahead.\nCritic: Too short."
+    )
+
+
 def test_conversation_to_prompt_renders_tool_calls_between_turn_lines() -> None:
     records = [
         {"input": "Start", "output": "Ready"},
@@ -140,6 +162,69 @@ def test_conversation_to_prompt_renders_tool_calls_between_turn_lines() -> None:
         '"service unavailable" [error: client_hook_error]\n'
         "Turn 2 Assistant: I could not retrieve it."
     )
+
+
+# Messages with no text. In the OpenAI chat format, an assistant message that
+# only calls a tool has `content: None`.
+_EMPTY_MESSAGES = {
+    "tool_call_only": {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+            }
+        ],
+    },
+    "empty": {"role": "assistant", "content": ""},
+    "blank": {"role": "assistant", "content": "   "},
+    "no_content_key": {"role": "assistant"},
+    "other_role": {"role": "system", "content": None},
+}
+
+
+@pytest.mark.parametrize(
+    "empty_message",
+    list(_EMPTY_MESSAGES.values()),
+    ids=list(_EMPTY_MESSAGES),
+)
+def test_conversation_to_prompt_skips_messages_without_content(
+    empty_message,
+) -> None:
+    messages = [
+        {"role": "user", "content": "What's the weather in Paris?"},
+        empty_message,
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"temp_c": 18}'},
+        {"role": "assistant", "content": "It is 18 C in Paris."},
+    ]
+
+    assert templates_conversation.conversation_to_prompt(messages) == (
+        "User: What's the weather in Paris?\n"
+        'Tool: {"temp_c": 18}\n'
+        "Assistant: It is 18 C in Paris."
+    )
+
+
+def test_conversation_to_prompt_accepts_none_tool_calls() -> None:
+    records = [{"input": "Hi", "output": "Hello", "tool_calls": None}]
+
+    assert templates_conversation.conversation_to_prompt(records) == (
+        "Turn 1 User: Hi\nTurn 1 Assistant: Hello"
+    )
+
+
+def test_conversation_turns_accepts_none_tool_calls() -> None:
+    records = [{"input": "Hi", "output": "Hello", "tool_calls": None}]
+
+    assert templates_conversation._conversation_turns(records) == [
+        (1, "user", "Hi"),
+        (1, "assistant", "Hello"),
+    ]
 
 
 def test_conversation_user_turn_prompt_omits_assistant_turns() -> None:
