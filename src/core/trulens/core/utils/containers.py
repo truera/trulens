@@ -132,6 +132,7 @@ class BlockingSet(set, Generic[T]):
 
             item = next(iter(self.content))
             self.content.remove(item)
+            self.event_nonfull.set()
 
             if len(self.content) == 0:
                 self.event_nonempty.clear()
