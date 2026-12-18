@@ -207,6 +207,19 @@ class TestSamplingController(unittest.TestCase):
             # sampling is checked first.
             assert meta["eval_decision_reason"] == "not_sampled"
 
+    def test_gate_order_budget_before_throttle_slot(self):
+        """A record skipped for cost should not consume a throttle slot."""
+        ctrl = SamplingController(
+            SamplingConfig(sample_rate=1.0, throttle=1, cost_budget=1.0)
+        )
+        ctrl.record_cost(1.5)  # Exceed budget
+        for i in range(3):
+            ok, meta = ctrl.should_evaluate(f"r_{i}", "app")
+            assert not ok
+            # The budget, not the throttle, is what stops every record.
+            assert meta["eval_decision_reason"] == "over_budget"
+        assert ctrl.counters["throttled"] == 0
+
     # -- counters --------------------------------------------------------
 
     def test_counters_track_decisions(self):
