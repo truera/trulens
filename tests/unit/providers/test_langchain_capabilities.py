@@ -351,3 +351,24 @@ def test_convert_message_maps_system_role_to_system_message():
         "content": "8/10",
     })
     assert isinstance(assistant_result, AIMessage)
+
+
+@pytest.mark.optional
+def test_prompt_path_returns_text_for_chat_model(monkeypatch):
+    provider, _ = _make_provider(monkeypatch)
+
+    out = provider._create_chat_completion(prompt="hi")
+
+    assert isinstance(out, str)
+    assert out == "ok"
+
+
+@pytest.mark.optional
+def test_answer_agreement_is_parseable_for_chat_model(monkeypatch):
+    from trulens.feedback import generated as feedback_generated
+
+    provider, _ = _make_provider(monkeypatch, content="8")
+
+    agreement = provider._get_answer_agreement("q", "a", "b")
+
+    assert feedback_generated.re_0_10_rating(agreement) == 8
