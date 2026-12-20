@@ -94,3 +94,60 @@ class TestPydanticSchema:
         explanation = meta["explanation"]
         assert explanation.startswith(f"Schema validation failed: {field}: ")
         assert ";" not in explanation
+
+
+class TestNonFiniteNumbers:
+    # NaN, Infinity and -Infinity are not JSON (RFC 8259, section 6), but
+    # `json.loads` reads them unless told not to.
+    NON_FINITE = ["NaN", "Infinity", "-Infinity"]
+
+    @pytest.mark.parametrize("token", NON_FINITE)
+    def test_pydantic_schema_rejects_a_non_finite_number(self, token):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {token}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{token} is not a valid JSON value"
+        }
+
+    @pytest.mark.parametrize("token", NON_FINITE)
+    def test_partial_check_rejects_a_non_finite_number(self, token):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json_partial(
+            f'{{"answer": "Paris", "score": {token}}}',
+            required_keys=["score"],
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{token} is not a valid JSON value"
+        }
+
+    @pytest.mark.parametrize("token", NON_FINITE)
+    def test_json_schema_dict_rejects_a_non_finite_number(self, token):
+        pytest.importorskip("jsonschema")
+        schema = {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "score": {"type": "number"},
+            },
+            "required": ["answer", "score"],
+        }
+        validator = feedback_schema_validator.SchemaValidator(schema=schema)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {token}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{token} is not a valid JSON value"
+        }
+
+    def test_the_word_nan_in_a_string_is_still_valid(self):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, _ = validator.validate_json('{"answer": "NaN", "score": 0.5}')
+        assert score == 1.0

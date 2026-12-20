@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pydantic
 from trulens.core.utils import imports as import_utils
@@ -19,6 +19,12 @@ with import_utils.OptionalImports(
 logger = logging.getLogger(__name__)
 
 _SchemaType = dict[str, Any] | type[pydantic.BaseModel]
+
+
+def _reject_constant(name: str) -> NoReturn:
+    # `json.loads` reads NaN, Infinity and -Infinity, but they are not JSON
+    # (RFC 8259, section 6) and parsers such as `JSON.parse` reject them.
+    raise ValueError(f"{name} is not a valid JSON value")
 
 
 class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
@@ -121,8 +127,8 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             ``"explanation"`` key.
         """
         try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, TypeError) as exc:
+            data = json.loads(output, parse_constant=_reject_constant)
+        except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 
         if isinstance(self._schema, dict):
@@ -169,8 +175,8 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             A ``(score, metadata)`` tuple.
         """
         try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, TypeError) as exc:
+            data = json.loads(output, parse_constant=_reject_constant)
+        except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 
         if not isinstance(data, dict):
