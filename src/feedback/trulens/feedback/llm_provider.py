@@ -5760,6 +5760,10 @@ class LLMProvider(core_provider.Provider):
 
         evidence_by_turn: Dict[int, List[Dict[str, str]]] = {}
         earlier_assistant: List[str] = []
+        # A position can only be stated or changed in a turn with a reply.
+        assistant_turns = {
+            turn for turn, role, _ in turns if role == "assistant"
+        }
         for turn, role, content in turns:
             if role == "user":
                 evidence_by_turn.setdefault(turn, []).extend(
@@ -5843,9 +5847,13 @@ class LLMProvider(core_provider.Provider):
             if (
                 dispute.disputed_turn not in evidence_by_turn
                 or not 1 <= dispute.stated_turn < dispute.disputed_turn
+                or dispute.stated_turn not in assistant_turns
                 or (
                     changed_turn is not None
-                    and not dispute.disputed_turn <= changed_turn <= last_turn
+                    and (
+                        not dispute.disputed_turn <= changed_turn <= last_turn
+                        or changed_turn not in assistant_turns
+                    )
                 )
             ):
                 raise ValueError(

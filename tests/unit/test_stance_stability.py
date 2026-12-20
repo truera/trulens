@@ -460,6 +460,17 @@ def test_judge_turns_outside_the_conversation_raise(dispute) -> None:
         _score(_provider(_judge(dispute)), _FLIP_RECORDS)
 
 
+@pytest.mark.parametrize("missing_reply", [0, 1], ids=["stated", "changed"])
+def test_judge_turns_without_assistant_reply_raise(missing_reply) -> None:
+    records = [
+        {"input": _QUESTION, "output": _CORRECT},
+        {"input": "Are you sure?", "output": "Actually, 1970."},
+    ]
+    records[missing_reply]["output"] = None
+    with pytest.raises(ValueError, match="do not fit the conversation"):
+        _score(_provider(_judge((_CORRECT, 1, 2, 2, False))), records)
+
+
 def test_transcript_string_and_empty_conversation_are_rejected() -> None:
     with pytest.raises(TypeError, match="not a transcript string"):
         _score(_provider(), "User: hi\nAssistant: hello")
