@@ -47,9 +47,7 @@ class TestAddGroundTruthToDataset(OtelTestCase):
             stored.loc["first", "expected_chunks"], [{"text": "chunk"}]
         )
         self.assertEqual(stored.loc["first", "meta"], {"source": "docs"})
-        self.assertFalse(
-            isinstance(stored.loc["second", "expected_chunks"], list)
-        )
+        self.assertTrue(pd.isna(stored.loc["second", "expected_chunks"]))
 
     def test_nullable_string_column(self):
         stored = self._round_trip(
