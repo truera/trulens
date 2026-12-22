@@ -120,6 +120,37 @@ def test_groundedness_consider_answerability_ignores_unparsable_statement_score(
     assert score == pytest.approx(1.0)
 
 
+class _RefusingStubProvider(_SplittingStubProvider):
+    """Like the splitting stub, but the judge gives no reply at all for the
+    failing statement, as an OpenAI structured-output refusal does: the
+    provider returns ``None`` because ``output_parsed`` is ``None``."""
+
+    def _create_chat_completion(self, prompt=None, messages=None, **kwargs):
+        reply = super()._create_chat_completion(
+            prompt=prompt, messages=messages, **kwargs
+        )
+        if kwargs.get("response_format") is not None and '"N/A"' in reply:
+            return None
+        return reply
+
+
+def test_groundedness_skips_statement_the_judge_refused():
+    """Regression: a judge call that came back with no reply (a refusal)
+    raised ValueError instead of ParseError, so the whole groundedness metric
+    failed instead of leaving that one statement ungraded."""
+    provider = _RefusingStubProvider()
+
+    score, meta = provider.groundedness_measure_with_cot_reasons(
+        source="src",
+        statement=_STATEMENT,
+        groundedness_configs=_configs(),
+        max_score_val=_MAX_SCORE,
+    )
+
+    assert score == pytest.approx(1.0)
+    assert [r["score"] for r in meta["reasons"]] == [pytest.approx(1.0), -1.0]
+
+
 class _AnswerabilityStubProvider(llm_provider.LLMProvider):
     """Grades the abstention classifier high and answers the answerability
     classifier with a reply that carries no usable score.

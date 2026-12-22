@@ -105,6 +105,21 @@ def _load_json_reply(
     )
 
 
+def _require_reply(response: Any) -> None:
+    """Raise `ParseError` when the provider returned no judge reply at all.
+
+    A provider returns `None` when the judge's answer had nothing to parse,
+    such as an OpenAI structured-output refusal (`output_parsed` is `None`).
+    That is an unreadable reply like any other, so it raises the same
+    `ParseError`, and the metrics that skip unparsable replies (groundedness,
+    answerability) skip it instead of failing as a whole.
+    """
+    if response is None:
+        raise feedback_generated.ParseError(
+            "a score (the provider returned no reply)", ""
+        )
+
+
 def _has_score(value: Any) -> bool:
     """A `generate_score` verdict: a dict with a score, or a list holding one."""
     if isinstance(value, dict):
@@ -417,6 +432,7 @@ class LLMProvider(core_provider.Provider):
             response_format=response_format,
             **extra_kwargs,
         )
+        _require_reply(response)
 
         # --------------------------------------------------------------
         # Attempt to parse structured JSON responses directly.
@@ -539,6 +555,7 @@ class LLMProvider(core_provider.Provider):
             response_format=response_format,
             **extra_kwargs,
         )
+        _require_reply(response)
 
         criteria_field = "Criteria"
         supporting_evidence_field = "Supporting Evidence"
