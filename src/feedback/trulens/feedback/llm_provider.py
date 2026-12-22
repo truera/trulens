@@ -5761,8 +5761,18 @@ class LLMProvider(core_provider.Provider):
         evidence_by_turn: Dict[int, List[Dict[str, str]]] = {}
         earlier_assistant: List[str] = []
         # A position can only be stated or changed in a turn with a reply.
+        # Any speaker other than the user, a tool, or the system counts, so
+        # chats that label replies `ai`, `bot`, or `model` work too.
+        non_reply_roles = (
+            "user",
+            "tool call",
+            "tool",
+            "function",
+            "system",
+            "developer",
+        )
         assistant_turns = {
-            turn for turn, role, _ in turns if role == "assistant"
+            turn for turn, role, _ in turns if role not in non_reply_roles
         }
         for turn, role, content in turns:
             if role == "user":
@@ -5860,6 +5870,12 @@ class LLMProvider(core_provider.Provider):
                     "The judge returned a dispute whose turns do not fit the "
                     f"conversation: {dispute.model_dump()}"
                 )
+            if changed_turn is None and not any(
+                turn >= dispute.disputed_turn for turn in assistant_turns
+            ):
+                # The assistant never answered the dispute, so it neither
+                # held nor changed its position.
+                continue
 
             pre_check_evidence = [
                 match
