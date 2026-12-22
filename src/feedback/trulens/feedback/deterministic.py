@@ -182,10 +182,13 @@ def conversation_repetition(
     """Score how repetitious the assistant's replies are (deterministic).
 
     For each assistant turn this computes four signals -- n-gram repetition
-    within the reply, ROUGE-L overlap with the previous assistant reply,
+    within the reply, ROUGE-L overlap with the last nonblank reply,
     use of a known fallback phrase, and low lexical diversity -- combines
     them into a per-turn repetition score, and returns `1 -` the worst
     turn's score. No LLM calls are made.
+
+    Whitespace-only replies in records still count as turns. When replies
+    overlap, `overlaps_turn` identifies the earlier nonblank turn.
 
     When the conversation contains no assistant turns to judge, the score
     is `None` rather than the maximum `1.0`, so that "no data" stays out
@@ -242,6 +245,7 @@ def conversation_repetition(
 
     turns: Dict[int, Dict[str, Any]] = {}
     prev_tokens: Optional[List[str]] = None
+    prev_turn: Optional[int] = None
     worst_score = 0.0
     worst_turn: Optional[int] = None
 
@@ -266,12 +270,15 @@ def conversation_repetition(
             "fallback_phrase": fallback,
             "lexical_diversity": round(diversity, 4),
             "score": round(score, 4),
-            "overlaps_turn": idx - 1 if overlap > 0.0 else None,
+            "overlaps_turn": prev_turn if overlap > 0.0 else None,
         }
         if score > worst_score:
             worst_score = score
             worst_turn = idx
-        prev_tokens = tokens
+        # Not `if tokens`: "..." has no tokens but is still a visible reply.
+        if reply.strip():
+            prev_tokens = tokens
+            prev_turn = idx
 
     meta: Dict[str, Any] = {
         "turns": turns,

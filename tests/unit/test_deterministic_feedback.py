@@ -25,6 +25,43 @@ class TestConversationRepetition:
         assert meta["turns"][2]["overlaps_turn"] == 1
         assert meta["worst_turn"] == 2
 
+    def test_blank_reply_does_not_hide_a_repeat(self):
+        answer = "The capital of France is Paris."
+        question = "What is the capital of France?"
+
+        score, meta = conversation_repetition(
+            _records([
+                (question, answer),
+                (question, " \n"),
+                (question, answer),
+            ])
+        )
+        assert score == 0.0
+        # The blank reply keeps its turn number.
+        assert set(meta["turns"]) == {1, 2, 3}
+        assert meta["turns"][2]["score"] == 0.0
+        assert meta["turns"][3]["overlaps_turn"] == 1
+        assert meta["worst_turn"] == 3
+
+        # A visible reply separates the answers, even without any tokens.
+        for visible in ("...", "こんにちは"):
+            score, meta = conversation_repetition(
+                _records([
+                    (question, answer),
+                    (question, visible),
+                    (question, answer),
+                ])
+            )
+            assert score == 1.0
+            assert meta["turns"][3]["overlaps_turn"] is None
+
+    def test_only_blank_replies_still_score(self):
+        score, meta = conversation_repetition(
+            _records([("Hi", " "), ("Hello?", "\n")])
+        )
+        assert score == 1.0
+        assert meta["num_assistant_turns"] == 2
+
     def test_varied_conversation_scores_above_point_nine(self):
         records = _records([
             (
