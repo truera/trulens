@@ -19,6 +19,7 @@ import datetime
 from enum import Enum
 import hashlib
 import logging
+import math
 import threading
 from typing import Any, Dict, Optional, Union
 
@@ -118,9 +119,10 @@ class SamplingConfig(pydantic.BaseModel):
     @pydantic.field_validator("cost_budget")
     @classmethod
     def _validate_cost_budget(cls, v):
-        if v is not None and v <= 0:
+        if v is not None and (not math.isfinite(v) or v <= 0):
             raise ValueError(
-                f"cost_budget must be > 0 (or None for unlimited), got {v}"
+                "cost_budget must be > 0 and finite "
+                f"(or None for unlimited), got {v}"
             )
         return v
 
@@ -209,6 +211,10 @@ class SamplingController:
 
     def record_cost(self, cost: float) -> None:
         """Record evaluation cost for daily budget tracking."""
+        if not math.isfinite(cost) or cost < 0:
+            raise ValueError(
+                f"cost must be a finite non-negative number, got {cost}"
+            )
         with self._lock:
             self._maybe_reset_daily_cost()
             self._daily_cost += cost
