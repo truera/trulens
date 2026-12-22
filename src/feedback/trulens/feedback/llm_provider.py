@@ -4377,6 +4377,10 @@ class LLMProvider(core_provider.Provider):
                         matches.append(item)
             return matches
 
+        def span_id_of(value: Any) -> Optional[str]:
+            span_ids = matching_values(value, ("span.id", "spanid"))
+            return str(span_ids[0]) if span_ids else None
+
         def decoded(value: Any) -> Any:
             if not isinstance(value, str):
                 return value
@@ -4384,6 +4388,16 @@ class LLMProvider(core_provider.Provider):
                 return json.loads(value)
             except json.JSONDecodeError:
                 return value
+
+        def contains_text(value: Any, text: str) -> bool:
+            value = decoded(value)
+            if isinstance(value, str):
+                return text in value
+            if isinstance(value, dict):
+                return any(contains_text(item, text) for item in value.values())
+            if isinstance(value, (list, tuple)):
+                return any(contains_text(item, text) for item in value)
+            return False
 
         edit_tool_names = {
             "afterfileedit",
@@ -4465,7 +4479,7 @@ class LLMProvider(core_provider.Provider):
                     "coding.agent.diff",
                 )
             )
-            span_id = matching_value(span, ("span.id", "spanid"))
+            span_id = span_id_of(span)
             if native_event in pre_execution_events and not has_result:
                 excluded_call_count += 1
                 if span_id is not None:
@@ -4485,7 +4499,7 @@ class LLMProvider(core_provider.Provider):
                 ]
                 if matching_paths:
                     matches.extend(matching_paths)
-                    span_id = matching_value(span, ("span.id", "spanid"))
+                    span_id = span_id_of(span)
                     if span_id is not None:
                         span_ids.append(str(span_id))
             deterministic_results.append({
@@ -4501,6 +4515,7 @@ class LLMProvider(core_provider.Provider):
             })
 
         for required_command in required_commands or []:
+            command_ran = False
             matching_span_ids = []
             for span in executed_spans:
                 arguments = matching_values(
@@ -4511,14 +4526,15 @@ class LLMProvider(core_provider.Provider):
                         "mcp.input.arguments",
                     ),
                 )
-                serialized_arguments = json.dumps(
-                    arguments, ensure_ascii=False, default=str
+                command_matched = any(
+                    contains_text(arguments_value, required_command)
+                    for arguments_value in arguments
                 )
-                if required_command in serialized_arguments:
-                    span_id = matching_value(span, ("span.id", "spanid"))
+                if command_matched:
+                    command_ran = True
+                    span_id = span_id_of(span)
                     if span_id is not None:
-                        matching_span_ids.append(str(span_id))
-            command_ran = bool(matching_span_ids)
+                        matching_span_ids.append(span_id)
             deterministic_results.append({
                 "rule": f"Run required command containing {required_command!r}.",
                 "verdict": "followed" if command_ran else "violated",

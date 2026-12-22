@@ -92,17 +92,18 @@ def test_project_rule_adherence_scores_only_decided_rules() -> None:
 def test_project_rule_adherence_merges_deterministic_checks_after_judging() -> (
     None
 ):
-    deterministic_rule = "Run required command containing 'ruff check'."
+    required_command = 'pytest -m "not slow"'
+    deterministic_rule = (
+        f"Run required command containing {required_command!r}."
+    )
     response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
     provider = _provider_with_response(response)
     trace = json.dumps({
         "spans": [
             {
-                "span_id": "lint-span",
+                "trace": {"span_id": "lint-span"},
                 "trulens.coding_agent.native_event": "PostToolUse",
-                "gen_ai.tool.call.arguments": {
-                    "command": "poetry run ruff check ."
-                },
+                "gen_ai.tool.call.arguments": {"command": required_command},
                 "gen_ai.tool.call.result": "All checks passed!",
             }
         ]
@@ -113,7 +114,7 @@ def test_project_rule_adherence_merges_deterministic_checks_after_judging() -> (
             provider,
             rules="Run the repository lint command.",
             trace=trace,
-            required_commands=["ruff check"],
+            required_commands=[required_command],
         )
     )
 
@@ -131,6 +132,33 @@ def test_project_rule_adherence_merges_deterministic_checks_after_judging() -> (
             "determination": "deterministic",
         }
     ]
+
+
+def test_required_command_match_does_not_depend_on_a_span_id() -> None:
+    response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
+    provider = _provider_with_response(response)
+    trace = json.dumps({
+        "spans": [
+            {
+                "trulens.coding_agent.native_event": "PostToolUse",
+                "gen_ai.tool.call.arguments": {"command": "ruff check"},
+                "gen_ai.tool.call.result": "All checks passed!",
+            }
+        ]
+    })
+
+    score, reason = (
+        llm_provider.LLMProvider.project_rule_adherence_with_cot_reasons(
+            provider,
+            rules="Run the repository lint command.",
+            trace=trace,
+            required_commands=["ruff check"],
+        )
+    )
+
+    assert score == 1.0
+    assert reason["rules"][0]["verdict"] == "followed"
+    assert reason["rules"][0]["span_ids"] == []
 
 
 def test_project_rule_adherence_read_is_not_an_edit() -> None:
