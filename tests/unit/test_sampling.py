@@ -56,6 +56,11 @@ class TestSamplingConfig(unittest.TestCase):
         with pytest.raises(ValueError, match="cost_budget must be > 0"):
             SamplingConfig(cost_budget=-5.0)
 
+    def test_cost_budget_non_finite_raises(self):
+        for v in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="cost_budget must be > 0"):
+                SamplingConfig(cost_budget=v)
+
     def test_frozen(self):
         cfg = SamplingConfig(sample_rate=0.5)
         with pytest.raises(Exception):
@@ -191,6 +196,30 @@ class TestSamplingController(unittest.TestCase):
             - datetime.timedelta(days=1)
         ).date()
 
+        ok, meta = ctrl.should_evaluate("r_1", "app")
+        assert ok
+        assert meta["eval_decision_reason"] == "evaluated"
+
+    def test_record_cost_rejects_invalid_values(self):
+        ctrl = SamplingController(
+            SamplingConfig(sample_rate=1.0, cost_budget=1.0)
+        )
+        ctrl.record_cost(0.4)
+        for bad in (float("nan"), float("inf"), float("-inf"), -5.0):
+            with pytest.raises(ValueError):
+                ctrl.record_cost(bad)
+            assert ctrl._daily_cost == 0.4
+        ctrl.record_cost(0.7)
+        ok, meta = ctrl.should_evaluate("r_2", "app")
+        assert not ok
+        assert meta["eval_decision_reason"] == "over_budget"
+
+    def test_record_cost_zero_succeeds(self):
+        ctrl = SamplingController(
+            SamplingConfig(sample_rate=1.0, cost_budget=1.0)
+        )
+        ctrl.record_cost(0.0)
+        assert ctrl._daily_cost == 0.0
         ok, meta = ctrl.should_evaluate("r_1", "app")
         assert ok
         assert meta["eval_decision_reason"] == "evaluated"
