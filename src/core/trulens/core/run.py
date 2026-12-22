@@ -1138,7 +1138,9 @@ class Run(BaseModel):
         Process a value that should be treated as an array attribute.
 
         Args:
-            value: The raw value from the dataset, could be a string, list, or other type
+            value: The raw value from the dataset, could be a string, list,
+                tuple, numpy array, or other type. Numpy arrays are common
+                because `pd.read_parquet` returns list columns as arrays.
 
         Returns:
             List[str]: A list of string values
@@ -1146,8 +1148,13 @@ class Run(BaseModel):
         if value is None:
             return []
 
-        # If it's already a list, return it (converting items to strings)
-        if isinstance(value, list):
+        # A 1-d or deeper array becomes a list of its items. A 0-d array
+        # holds one item and is handled like any other scalar below.
+        if isinstance(value, np.ndarray):
+            value = value.tolist()
+
+        # If it's already a sequence, return its items as strings.
+        if isinstance(value, (list, tuple)):
             return [str(item) for item in value]
 
         # If it's a string, try to parse it as JSON first, then fall back to comma-separated

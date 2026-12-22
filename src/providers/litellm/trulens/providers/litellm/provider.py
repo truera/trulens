@@ -320,9 +320,36 @@ class LiteLLM(llm_provider.LLMProvider):
         Sanitize outputs from reasoning models (e.g., deepseek-r1) that prepend
         visible thinking traces like <think>...</think>. Also tries to
         extract JSON from code fences or trailing objects if present.
+
+        A reply that is already valid JSON is returned as is. A fenced block
+        is only extracted when it parses as JSON. Without one, the span from
+        the last "{" to the last "}" is extracted if it parses as a JSON
+        object, else the span from the last "[" to the last "]" if it parses
+        as a list holding at least one JSON object; otherwise the text without
+        thinking traces is returned unchanged.
         """
+
+        def _is_json_payload(candidate: str) -> bool:
+            try:
+                parsed = json.loads(candidate)
+            except Exception:
+                return False
+            if isinstance(parsed, dict):
+                return True
+            return isinstance(parsed, list) and any(
+                isinstance(item, dict) for item in parsed
+            )
+
         try:
             content = text if isinstance(text, str) else str(text)
+
+            # A reply that is already valid JSON needs no sanitizing
+            try:
+                json.loads(content.strip())
+                return content.strip()
+            except Exception:
+                pass
+
             # Remove DeepSeek-style thinking blocks
             content = re.sub(
                 r"<think>[\s\S]*?</think>\s*", "", content, flags=re.IGNORECASE
@@ -330,7 +357,14 @@ class LiteLLM(llm_provider.LLMProvider):
 
             trimmed = content.strip()
 
-            # If content contains fenced blocks, prefer the last non-empty block
+            # Valid JSON once the thinking blocks are gone needs no extraction
+            try:
+                json.loads(trimmed)
+                return trimmed
+            except Exception:
+                pass
+
+            # If content contains fenced blocks, prefer the last JSON block
             fences = re.findall(
                 r"```(?:json|python)?\s*([\s\S]*?)```",
                 trimmed,
@@ -339,13 +373,12 @@ class LiteLLM(llm_provider.LLMProvider):
             for block in reversed(fences or []):
                 candidate = block.strip()
                 if candidate:
-                    # If it parses as JSON, return the JSON block
                     try:
                         json.loads(candidate)
                         return candidate
                     except Exception:
-                        # Not strict JSON; still may be the intended payload
-                        return candidate
+                        # Not JSON, e.g. code quoted in the reasoning
+                        continue
 
             # Try to return a valid trailing JSON object or array if present
             for open_c, close_c in (("{", "}"), ("[", "]")):
@@ -353,11 +386,8 @@ class LiteLLM(llm_provider.LLMProvider):
                 end = trimmed.rfind(close_c)
                 if start != -1 and end != -1 and end > start:
                     candidate2 = trimmed[start : end + 1].strip()
-                    try:
-                        json.loads(candidate2)
+                    if _is_json_payload(candidate2):
                         return candidate2
-                    except Exception:
-                        pass
 
             return trimmed
         except Exception:

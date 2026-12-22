@@ -595,7 +595,7 @@ class OpenAICallback(core_endpoint.EndpointCallback):
                 choices = response.choices
 
                 for choice in choices:
-                    if choice.finish_reason == "stop":
+                    if choice.finish_reason is not None:
                         llm_result = LLMResult(
                             llm_output=dict(
                                 token_usage={},

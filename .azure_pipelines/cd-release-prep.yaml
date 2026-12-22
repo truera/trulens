@@ -15,7 +15,10 @@
 # pull-request bypass list and required status checks to be disabled for that
 # branch protection rule. The release PR into main remains the validation gate.
 
-trigger: none
+trigger:
+  branches:
+    include:
+      - releases/rc-trulens-*
 pr: none
 
 jobs:
