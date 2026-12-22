@@ -3132,11 +3132,14 @@ class LLMProvider(core_provider.Provider):
             reasons += assessment + "\n\n"
             if assessment:
                 first_line = assessment.split("\n")[0]
-                score = feedback_generated.re_configured_rating(
+                rating = feedback_generated.re_configured_rating(
                     first_line,
                     min_score_val=min_score_val,
                     max_score_val=max_score_val,
-                ) / (max_score_val - min_score_val)
+                )
+                score = (rating - min_score_val) / (
+                    max_score_val - min_score_val
+                )
                 scores.append(score)
 
         score = sum(scores) / len(scores) if scores else 0
