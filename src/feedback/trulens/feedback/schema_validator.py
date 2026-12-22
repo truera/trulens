@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any, NoReturn, cast
 
 import pydantic
@@ -25,6 +26,15 @@ def _reject_constant(name: str) -> NoReturn:
     # `json.loads` reads NaN, Infinity and -Infinity, but they are not JSON
     # (RFC 8259, section 6) and parsers such as `JSON.parse` reject them.
     raise ValueError(f"{name} is not a valid JSON value")
+
+
+def _parse_finite_float(text: str) -> float:
+    # A literal such as 1e999 is valid JSON, but `float` turns it into
+    # infinity without going through `parse_constant`.
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is out of range for a JSON number")
+    return value
 
 
 class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
@@ -127,7 +137,11 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             ``"explanation"`` key.
         """
         try:
-            data = json.loads(output, parse_constant=_reject_constant)
+            data = json.loads(
+                output,
+                parse_constant=_reject_constant,
+                parse_float=_parse_finite_float,
+            )
         except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 
@@ -175,7 +189,11 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             A ``(score, metadata)`` tuple.
         """
         try:
-            data = json.loads(output, parse_constant=_reject_constant)
+            data = json.loads(
+                output,
+                parse_constant=_reject_constant,
+                parse_float=_parse_finite_float,
+            )
         except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 

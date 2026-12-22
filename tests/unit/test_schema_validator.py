@@ -147,6 +147,61 @@ class TestNonFiniteNumbers:
             f"{token} is not a valid JSON value"
         }
 
+    OVERFLOWING = ["1e999", "-1e400"]
+
+    @pytest.mark.parametrize("literal", OVERFLOWING)
+    def test_pydantic_schema_rejects_an_overflowing_number(self, literal):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {literal}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
+    @pytest.mark.parametrize("literal", OVERFLOWING)
+    def test_partial_check_rejects_an_overflowing_number(self, literal):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json_partial(
+            f'{{"answer": "Paris", "score": {literal}}}',
+            required_keys=["score"],
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
+    @pytest.mark.parametrize("literal", OVERFLOWING)
+    def test_json_schema_dict_rejects_an_overflowing_number(self, literal):
+        pytest.importorskip("jsonschema")
+        schema = {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "score": {"type": "number"},
+            },
+            "required": ["answer", "score"],
+        }
+        validator = feedback_schema_validator.SchemaValidator(schema=schema)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {literal}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
+    def test_large_finite_and_exponent_numbers_are_still_valid(self):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, _ = validator.validate_json(
+            '{"answer": "Paris", "score": 1.5e300}'
+        )
+        assert score == 1.0
+
     def test_the_word_nan_in_a_string_is_still_valid(self):
         validator = feedback_schema_validator.SchemaValidator(schema=Answer)
         score, _ = validator.validate_json('{"answer": "NaN", "score": 0.5}')
