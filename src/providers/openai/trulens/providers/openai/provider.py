@@ -23,6 +23,25 @@ logger = logging.getLogger(__name__)
 SEED: int = 123
 
 
+def _output_parsed(response: Any) -> Optional[pydantic.BaseModel]:
+    """Return `response.output_parsed`, logging the judge's refusal if it refused.
+
+    On a structured-output refusal the Responses API returns a `refusal`
+    content part instead of output text, so `output_parsed` is `None` and the
+    refusal text would otherwise be lost.
+    """
+    parsed = response.output_parsed
+    if parsed is None:
+        for item in getattr(response, "output", None) or []:
+            for part in getattr(item, "content", None) or []:
+                if getattr(part, "type", None) == "refusal":
+                    logger.warning(
+                        "[TruLens] The judge model refused to answer: %s",
+                        part.refusal,
+                    )
+    return parsed
+
+
 # --- Optional CFG grammars matching feedback output schemas ---
 # Fixed-field-order JSON grammars for robust constrained generation.
 
@@ -278,7 +297,7 @@ class OpenAI(llm_provider.LLMProvider):
                     input=input_messages, text_format=response_format, **kwargs
                 )
                 self._set_capabilities({"structured_outputs": True})
-                return response.output_parsed
+                return _output_parsed(response)
             except Exception as exc:
                 if self._is_responses_api_unavailable(exc):
                     self._set_capabilities({
@@ -312,7 +331,7 @@ class OpenAI(llm_provider.LLMProvider):
                                 **kwargs,
                             )
                             self._set_capabilities({"structured_outputs": True})
-                            return response.output_parsed
+                            return _output_parsed(response)
                         except Exception as exc2:
                             if self._is_responses_api_unavailable(exc2):
                                 self._set_capabilities({

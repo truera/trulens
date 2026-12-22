@@ -8,6 +8,7 @@ the criteria ("Checked 1 claim") then beats the score.
 from typing import ClassVar
 
 import pytest
+from trulens.feedback import generated as feedback_generated
 from trulens.feedback import llm_provider
 
 
@@ -162,3 +163,20 @@ def test_fenced_list_of_scores_is_still_averaged():
     )
 
     assert score == pytest.approx(2 / 3)
+
+
+def test_generate_score_raises_parse_error_without_a_reply():
+    """A provider returns None when the judge gave no reply to read (an OpenAI
+    structured-output refusal). That is an unreadable reply, so it raises
+    ParseError like the others, not ValueError."""
+    with pytest.raises(feedback_generated.ParseError):
+        _CannedProvider(None).generate_score(
+            system_prompt="System prompt.", min_score_val=0, max_score_val=3
+        )
+
+
+def test_generate_score_and_reasons_raises_parse_error_without_a_reply():
+    with pytest.raises(feedback_generated.ParseError):
+        _CannedProvider(None).generate_score_and_reasons(
+            system_prompt="System prompt.", min_score_val=0, max_score_val=3
+        )

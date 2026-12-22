@@ -118,6 +118,33 @@ def test_structured_outputs_success_then_cached(monkeypatch):
     assert provider.endpoint.client.responses.parse_calls == 2
 
 
+class _RefusingResponses:
+    """`responses.parse` result for a structured-output refusal: a message
+    whose content is a `refusal` part, so `output_parsed` is None."""
+
+    def parse(self, *, input, text_format, **kwargs):  # noqa: ANN001
+        refusal = types.SimpleNamespace(
+            type="refusal", refusal="I can't help with that."
+        )
+        message = types.SimpleNamespace(type="message", content=[refusal])
+        return types.SimpleNamespace(output=[message], output_parsed=None)
+
+
+@pytest.mark.optional
+def test_structured_outputs_refusal_is_logged(monkeypatch, caplog):
+    provider = _make_provider(monkeypatch)
+    provider.endpoint.client.responses = _RefusingResponses()
+
+    with caplog.at_level("WARNING"):
+        out = provider._create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            response_format=_ParsedModel,
+        )
+
+    assert out is None
+    assert "I can't help with that." in caplog.text
+
+
 @pytest.mark.optional
 def test_structured_outputs_fallback_and_cached(monkeypatch):
     provider = _make_provider(monkeypatch)
