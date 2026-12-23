@@ -654,6 +654,38 @@ class TestGroundTruthAggregator(TestCase):
             self.aggregator.ece([(0.8, 0.9), (0.3, 0.7)])
 
     @pytest.mark.optional
+    def test_ece_excludes_nan_scores(self):
+        """NaN scores are failed evaluations, not predicted 0s (#3201)."""
+        agg = GroundTruthAggregator(true_labels=[1, 1, 1, 0, 0, 0])
+        pairs_with_nan = [
+            (0.9, 0.95),
+            (np.nan, 0.95),
+            (np.nan, 0.95),
+            (0.1, 0.95),
+            (0.1, 0.95),
+            (0.1, 0.95),
+        ]
+
+        # Counting the two failed rows as predicted 0 gives 0.2833;
+        # excluding them (with labels/confidences) gives 0.05.
+        with self.assertLogs(
+            "trulens.feedback.groundtruth", level="WARNING"
+        ) as cm:
+            self.assertEqual(agg.ece(pairs_with_nan), 0.05)
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("Dropped 2 of 6 rows", cm.output[0])
+
+        # Same result as explicitly filtering the pairs by hand.
+        filtered = GroundTruthAggregator(true_labels=[1, 0, 0, 0])
+        self.assertEqual(
+            agg.ece(pairs_with_nan),
+            filtered.ece([(0.9, 0.95), (0.1, 0.95), (0.1, 0.95), (0.1, 0.95)]),
+        )
+
+        # No graded rows left: undefined, not a quiet number.
+        self.assertTrue(np.isnan(agg.ece([(np.nan, 0.95)] * 6)))
+
+    @pytest.mark.optional
     def test_edge_cases(self):
         """Test edge cases across all methods."""
         # Empty aggregator

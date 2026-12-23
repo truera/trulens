@@ -1408,7 +1408,28 @@ class GroundTruthAggregator(
         """
 
         assert len(score_confidence_pairs) == len(self.true_labels)
-        scores, confidences = zip(*score_confidence_pairs)
+
+        # A NaN score means the feedback call failed, not a prediction of
+        # 0: `nan >= 0.5` is False, so binning it would count the row as a
+        # wrong prediction the judge never made. Drop the row together
+        # with its label and confidence, mirroring #3203.
+        valid_rows = [
+            (label, score, confidence)
+            for label, (score, confidence) in zip(
+                self.true_labels, score_confidence_pairs
+            )
+            if not (isinstance(score, (float, np.floating)) and np.isnan(score))
+        ]
+        dropped = len(score_confidence_pairs) - len(valid_rows)
+        if dropped > 0:
+            logger.warning(
+                "Dropped %d of %d rows with NaN scores before computing metric.",
+                dropped,
+                len(score_confidence_pairs),
+            )
+        if not valid_rows:
+            return np.nan
+        true_labels_list, scores, confidences = zip(*valid_rows)
 
         # uniform binning approach with M number of bins
         bin_boundaries = np.linspace(0, 1, self.n_bins + 1)
@@ -1418,7 +1439,7 @@ class GroundTruthAggregator(
         # get predictions from relevance scores
         relevance_scores = np.array(scores)
         confidences = np.array(confidences)
-        true_labels = np.array(self.true_labels)
+        true_labels = np.array(true_labels_list)
         predicted_labels = (relevance_scores >= 0.5).astype(int)
 
         # get a boolean list of correct/false predictions
