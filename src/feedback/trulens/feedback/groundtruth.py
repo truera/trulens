@@ -1418,9 +1418,7 @@ class GroundTruthAggregator(
             for label, (score, confidence) in zip(
                 self.true_labels, score_confidence_pairs
             )
-            if not (
-                isinstance(score, (float, np.floating)) and np.isnan(score)
-            )
+            if not (isinstance(score, (float, np.floating)) and np.isnan(score))
         ]
         dropped = len(score_confidence_pairs) - len(valid_rows)
         if dropped > 0:
