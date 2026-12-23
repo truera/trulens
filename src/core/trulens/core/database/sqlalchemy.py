@@ -1283,7 +1283,9 @@ class SQLAlchemyDB(core_db.DB):
             app_versions=app_versions,
         )
         latency_expr = self._latency_expr()
-        recent_cutoff = datetime.utcnow() - timedelta(days=7)
+        recent_cutoff = datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ) - timedelta(days=7)
 
         base_stmt = (
             sa
@@ -2604,6 +2606,14 @@ class SQLAlchemyDB(core_db.DB):
                         f"{_prompt.prompt_type!r}. Prompt type is fixed after "
                         "creation."
                     )
+                # Keep when the prompt was first created; only the metadata
+                # and `updated_at` change.
+                stored = prompt_schema.Prompt.model_validate_json(
+                    _prompt.prompt_json
+                )
+                prompt = prompt.model_copy(
+                    update={"created_at": stored.created_at}
+                )
                 _prompt.prompt_json = prompt.model_dump_json()
             else:
                 _prompt = self.orm.Prompt.parse(
