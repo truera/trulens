@@ -321,3 +321,81 @@ def test_scores_without_confidence_are_returned_alone():
 
     assert isinstance(scores, list) and len(scores) == 3
     assert scores[0] == scores[2] == 0.5 and math.isnan(scores[1])
+
+
+class _AttributeSpan:
+    """Keeps what `set_span_attribute_safely` writes, the way a span would."""
+
+    def __init__(self):
+        self.attributes: dict = {}
+
+    def set_attribute(self, key, value) -> None:
+        self.attributes[key] = value
+
+
+@pytest.mark.optional
+@pytest.mark.skipif(
+    not otel_utils.is_otel_tracing_enabled(), reason="OTEL tracing is off"
+)
+def test_otel_confidence_metric_fails_loudly(monkeypatch, caplog):
+    """With confidences, `__call__` returns `(scores, meta_scores)`.
+
+    A span cannot hold that pair as is, so the return is stored as a JSON
+    string, and the metric gets that string rather than the pairs ECE expects.
+    Until ECE is supported under OTEL, this must fail rather than record a
+    number, and the aggregation function must never run.
+    """
+    from trulens.benchmark.benchmark_frameworks import (
+        tru_benchmark_experiment as benchmark_experiment,
+    )
+    from trulens.experimental.otel_tracing.core import span as otel_span
+    from trulens.feedback import computer
+
+    monkeypatch.setattr(
+        trace_api, "get_tracer_provider", trace_api.NoOpTracerProvider
+    )
+
+    calls = []
+
+    def ece(score_confidence_pairs):
+        calls.append(score_confidence_pairs)
+        return 0.0
+
+    conf = {"r0": 0.9, "r1": 0.8, "r2": 0.7, "r3": 0.6}
+
+    def judge(query, response, params):
+        return 1.0, {"confidence_score": conf[response]}
+
+    experiment = benchmark_experiment.TruBenchmarkExperiment(
+        feedback_fn=judge,
+        agg_funcs=[ece],
+        benchmark_params=benchmark_experiment.BenchmarkParams(),
+    )
+    frame = pd.DataFrame([
+        {"query": f"q{i}", "expected_response": f"r{i}"} for i in range(4)
+    ])
+    ret = experiment(frame)
+    assert ret == ([1.0] * 4, [0.9, 0.8, 0.7, 0.6])
+
+    span = _AttributeSpan()
+    otel_span.set_span_attribute_safely(
+        span, semconv_trace.SpanAttributes.CALL.RETURN, ret
+    )
+    stored = span.attributes[semconv_trace.SpanAttributes.CALL.RETURN]
+    assert isinstance(stored, str)
+
+    root = _span_event(
+        "root",
+        "",
+        "__call__",
+        stored,
+        semconv_trace.SpanAttributes.SpanType.RECORD_ROOT.value,
+    )
+
+    with pytest.raises(ValueError, match="No feedbacks were computed"):
+        computer.compute_feedback_by_span_group(
+            pd.DataFrame([root]), experiment.f_benchmark_metrics[0]
+        )
+
+    assert calls == []
+    assert "could not convert string to float" in caplog.text
