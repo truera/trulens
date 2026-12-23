@@ -161,6 +161,36 @@ def test_required_command_match_does_not_depend_on_a_span_id() -> None:
     assert reason["rules"][0]["span_ids"] == []
 
 
+def test_required_command_uses_span_id_from_exported_event_row() -> None:
+    response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
+    provider = _provider_with_response(response)
+    trace = json.dumps({
+        "events": [
+            {
+                "record_attributes": {
+                    "trulens.coding_agent.native_event": "PostToolUse",
+                    "gen_ai.tool.call.arguments": {"command": "make lint"},
+                    "gen_ai.tool.call.result": "success",
+                },
+                "trace": {"span_id": "lint-span"},
+            }
+        ]
+    })
+
+    score, reason = (
+        llm_provider.LLMProvider.project_rule_adherence_with_cot_reasons(
+            provider,
+            rules="Run the repository lint command.",
+            trace=trace,
+            required_commands=["make lint"],
+        )
+    )
+
+    assert score == 1.0
+    assert reason["rules"][0]["verdict"] == "followed"
+    assert reason["rules"][0]["span_ids"] == ["lint-span"]
+
+
 def test_project_rule_adherence_read_is_not_an_edit() -> None:
     response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
     provider = _provider_with_response(response)

@@ -4471,7 +4471,22 @@ class LLMProvider(core_provider.Provider):
             return paths
 
         span_views = []
+        wrapped_record_attribute_ids = set()
         for value in mappings(trace_data):
+            record_attributes = value.get("record_attributes")
+            if not isinstance(record_attributes, dict):
+                continue
+            native_event = matching_value(
+                record_attributes,
+                ("coding.agent.native.event", "native.event"),
+            )
+            if native_event is not None:
+                span_views.append({**value, **record_attributes})
+                wrapped_record_attribute_ids.add(id(record_attributes))
+
+        for value in mappings(trace_data):
+            if id(value) in wrapped_record_attribute_ids:
+                continue
             native_event = matching_value(
                 value, ("coding.agent.native.event", "native.event")
             )
