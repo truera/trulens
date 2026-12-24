@@ -33,22 +33,39 @@ def tool_argument_validity(
     schemas are recorded separately and do not require that flag.
 
     Calls whose tool name has no known schema are excluded from the score.
+    Conflicting schemas for the same name are reported in `schema_errors`,
+    and calls to that tool are excluded from the score.
     Invalid calls are reported with their span ids and validation errors.
     """
     _jsonschema_opt.assert_installed(jsonschema)
 
     definitions: Dict[str, Any] = {}
+    schema_errors: Dict[str, str] = {}
     definition_groups = (
         tool_definitions
         if isinstance(tool_definitions, list)
         else [tool_definitions]
     )
     for group in definition_groups:
-        if isinstance(group, dict):
-            definitions.update(group)
+        if not isinstance(group, dict):
+            continue
+        for name, schema in group.items():
+            if name in schema_errors:
+                continue
+            if name not in definitions:
+                definitions[name] = schema
+                continue
+            try:
+                identical = json.dumps(
+                    definitions[name], sort_keys=True
+                ) == json.dumps(schema, sort_keys=True)
+            except (TypeError, ValueError):
+                identical = False
+            if not identical:
+                schema_errors[name] = "Conflicting recorded schemas."
+                del definitions[name]
 
     validators: Dict[str, Any] = {}
-    schema_errors: Dict[str, str] = {}
     for name, schema in definitions.items():
         try:
             validator_class = jsonschema.validators.validator_for(schema)

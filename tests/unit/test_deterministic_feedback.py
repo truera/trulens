@@ -204,6 +204,43 @@ def test_tool_argument_validity_excludes_unknown_schemas():
     assert "query" in meta["invalid_calls"][0]["errors"][0]
 
 
+def test_tool_argument_validity_excludes_conflicting_schemas_in_either_order():
+    object_schema = {"type": "object"}
+    string_schema = {"type": "string"}
+    calls = [{"name": "search"}, {"name": "other"}]
+    for first, second in (
+        (object_schema, string_schema),
+        (string_schema, object_schema),
+    ):
+        score, meta = tool_argument_validity(
+            calls,
+            [
+                {"search": first, "other": object_schema},
+                {"search": second},
+                {"search": first},
+            ],
+        )
+        assert score == 1.0
+        assert meta["num_calls_with_known_schema"] == 1
+        assert meta["invalid_calls"] == []
+        assert meta["schema_errors"] == [
+            {"name": "search", "error": "Conflicting recorded schemas."}
+        ]
+
+
+def test_tool_argument_validity_allows_identical_duplicate_schemas():
+    score, meta = tool_argument_validity(
+        [{"name": "search"}],
+        [
+            {"search": {"type": "object", "properties": {}}},
+            {"search": {"properties": {}, "type": "object"}},
+        ],
+    )
+    assert score == 1.0
+    assert meta["num_calls_with_known_schema"] == 1
+    assert meta["schema_errors"] == []
+
+
 def test_tool_argument_validity_reports_malformed_schemas():
     calls = [
         {"span_id": "bad-type", "name": "bad_type", "arguments": {}},
