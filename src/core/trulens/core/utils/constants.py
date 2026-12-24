@@ -27,7 +27,8 @@ UNPARSABLE_SCORE = -1.0
 appears where a metric records a failure as a score instead of raising: the
 groundedness methods give it to a statement whose judge reply could not be
 parsed (and report it when no statement was graded), the role adherence metric
-returns it when it cannot read the judge's verdicts, aggregates return it when
+returns it when it cannot read the judge's verdicts, comprehensiveness returns
+it when none of the key points received a grade, aggregates return it when
 every input was unparsable, and results stored by earlier versions may carry it.
 
 Feedback scores are otherwise normalized to the 0 to 1 range, so this value
