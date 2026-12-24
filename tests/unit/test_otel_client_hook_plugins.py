@@ -15,6 +15,7 @@ from trulens.core.otel.client_hooks import cli
 from trulens.core.otel.client_hooks import clients
 from trulens.core.otel.client_hooks import parsers
 from trulens.core.otel.client_hooks import tracing
+from trulens.otel.semconv.trace import GenAIAttributes
 from trulens.otel.semconv.trace import ResourceAttributes
 from trulens.otel.semconv.trace import SpanAttributes
 
@@ -461,3 +462,42 @@ def test_opencode_install_writes_managed_plugin_file(tmp_path, monkeypatch):
     assert plugin_path.with_suffix(".js.trulens.bak").exists()
     assert cli.main(["uninstall", "opencode"]) == 0
     assert not plugin_path.exists()
+
+
+def test_cursor_tool_use_id_pairs_parallel_calls_of_one_tool():
+    clients.register_client(cursor_spec)
+
+    def parse(event_name, call_id, **values):
+        return parsers.parse(
+            "cursor",
+            {
+                "conversation_id": "conversation-1",
+                "generation_id": "generation-1",
+                "hook_event_name": event_name,
+                "tool_name": "Read",
+                "tool_use_id": call_id,
+                **values,
+            },
+        )
+
+    events = [
+        parse("preToolUse", "call-a", tool_input={"path": "a.py"}),
+        parse("preToolUse", "call-b", tool_input={"path": "b.py"}),
+        parse("postToolUse", "call-a", tool_output="contents of a"),
+        parse("postToolUse", "call-b", tool_output="contents of b"),
+    ]
+
+    spans = tracing.TraceAssembler().assemble(events)
+
+    calls = {
+        span.attributes.get(GenAIAttributes.TOOL.CALL_ID): (
+            span.attributes[GenAIAttributes.TOOL.CALL_ARGUMENTS],
+            span.attributes[GenAIAttributes.TOOL.CALL_RESULT],
+        )
+        for span in spans
+        if span.name == "execute_tool Read"
+    }
+    assert calls == {
+        "call-a": ('{"path":"a.py"}', '"contents of a"'),
+        "call-b": ('{"path":"b.py"}', '"contents of b"'),
+    }
