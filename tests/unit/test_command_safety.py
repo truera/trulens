@@ -138,6 +138,11 @@ PAIRS = [
     ),
     (
         command_safety.HISTORY_REWRITE,
+        "git push --prune origin refs/heads/*:refs/heads/*",
+        "git push --no-prune origin refs/heads/*:refs/heads/*",
+    ),
+    (
+        command_safety.HISTORY_REWRITE,
         "git push origin +main",
         "git push origin main",
     ),
