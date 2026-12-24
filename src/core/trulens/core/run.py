@@ -1783,8 +1783,8 @@ def _recorded_metric_directions(*runs: Run) -> Dict[str, bool]:
         if len(set(values)) > 1:
             logger.warning(
                 "Metric '%s' was recorded with both higher_is_better=True and "
-                "higher_is_better=False; comparing with %s. Pass "
-                "metric_directions to override.",
+                "higher_is_better=False; comparing with higher_is_better=%s. "
+                "Pass metric_directions to override.",
                 name,
                 values[0],
             )
