@@ -39,6 +39,7 @@ client_spec = ClientSpec(
         conversation=("conversation_id",),
         turn=("generation_id",),
         operation=(
+            "tool_use_id",
             "tool_call_id",
             "operation_id",
             "subagent_id",
