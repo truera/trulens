@@ -195,6 +195,63 @@ class TestNonFiniteNumbers:
             f"{literal} is out of range for a JSON number"
         }
 
+    # The same numbers as 1e400 written out as integers. Pydantic turns them
+    # into infinity for a float field.
+    OVERFLOWING_INTEGERS = ["1" + "0" * 400, "-1" + "0" * 400]
+    OVERFLOWING_INTEGER_IDS = ["10**400", "-10**400"]
+
+    @pytest.mark.parametrize(
+        "literal", OVERFLOWING_INTEGERS, ids=OVERFLOWING_INTEGER_IDS
+    )
+    def test_pydantic_schema_rejects_an_overflowing_integer(self, literal):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {literal}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
+    @pytest.mark.parametrize(
+        "literal", OVERFLOWING_INTEGERS, ids=OVERFLOWING_INTEGER_IDS
+    )
+    def test_partial_check_rejects_an_overflowing_integer(self, literal):
+        validator = feedback_schema_validator.SchemaValidator(schema=Answer)
+        score, meta = validator.validate_json_partial(
+            f'{{"answer": "Paris", "score": {literal}}}',
+            required_keys=["score"],
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
+    @pytest.mark.parametrize(
+        "literal", OVERFLOWING_INTEGERS, ids=OVERFLOWING_INTEGER_IDS
+    )
+    def test_json_schema_dict_rejects_an_overflowing_integer(self, literal):
+        pytest.importorskip("jsonschema")
+        schema = {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "score": {"type": "number"},
+            },
+            "required": ["answer", "score"],
+        }
+        validator = feedback_schema_validator.SchemaValidator(schema=schema)
+        score, meta = validator.validate_json(
+            f'{{"answer": "Paris", "score": {literal}}}'
+        )
+        assert score == 0.0
+        assert meta == {
+            "explanation": "Output is not valid JSON: "
+            f"{literal} is out of range for a JSON number"
+        }
+
     def test_large_finite_and_exponent_numbers_are_still_valid(self):
         validator = feedback_schema_validator.SchemaValidator(schema=Answer)
         score, _ = validator.validate_json(

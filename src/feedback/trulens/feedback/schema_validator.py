@@ -37,6 +37,15 @@ def _parse_finite_float(text: str) -> float:
     return value
 
 
+def _parse_finite_int(text: str) -> int:
+    # A 1 followed by 400 zeros is the same number as 1e400. `json.loads`
+    # keeps it as an exact int, but Pydantic turns it into infinity for a
+    # float field, so it gets the same range check as a float literal.
+    if not math.isfinite(float(text)):
+        raise ValueError(f"{text} is out of range for a JSON number")
+    return int(text)
+
+
 class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
     """Non-LLM feedback functions for validating LLM output against a schema.
 
@@ -141,6 +150,7 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
                 output,
                 parse_constant=_reject_constant,
                 parse_float=_parse_finite_float,
+                parse_int=_parse_finite_int,
             )
         except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
@@ -193,6 +203,7 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
                 output,
                 parse_constant=_reject_constant,
                 parse_float=_parse_finite_float,
+                parse_int=_parse_finite_int,
             )
         except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
