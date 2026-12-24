@@ -728,6 +728,8 @@ def _check_history_rewrite(tokens: Sequence[str]) -> Optional[str]:
                 return "force-pushes a `+` refspec"
             if arg == "--delete" or arg == "-d":
                 return "deletes a remote ref"
+            if arg == "--prune":
+                return "prunes remote refs that have no local counterpart"
             if arg.startswith(":") and len(arg) > 1:
                 return "deletes a remote ref with an empty source"
             if arg == "--mirror":
