@@ -3106,7 +3106,7 @@ class LLMProvider(core_provider.Provider):
             temperature (float): The temperature for the LLM response, which might have impact on the confidence level of the evaluation. Defaults to 0.0.
 
         Returns:
-            Tuple[float, Dict]: A tuple containing a value between 0.0 (not comprehensive) and 1.0 (comprehensive) and a dictionary containing the reasons for the evaluation.
+            Tuple[float, Dict]: A score between 0.0 (not comprehensive) and 1.0 (comprehensive), or UNPARSABLE_SCORE when no key point was graded, and a dictionary containing reasons for the evaluation.
         """
         # Handle deprecated parameter names
         additional_instructions = deprecation_utils.handle_deprecated_kwarg(
