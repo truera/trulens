@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, cast
+import math
+from typing import Any, NoReturn, cast
 
 import pydantic
 from trulens.core.utils import imports as import_utils
@@ -19,6 +20,30 @@ with import_utils.OptionalImports(
 logger = logging.getLogger(__name__)
 
 _SchemaType = dict[str, Any] | type[pydantic.BaseModel]
+
+
+def _reject_constant(name: str) -> NoReturn:
+    # `json.loads` reads NaN, Infinity and -Infinity, but they are not JSON
+    # (RFC 8259, section 6) and parsers such as `JSON.parse` reject them.
+    raise ValueError(f"{name} is not a valid JSON value")
+
+
+def _parse_finite_float(text: str) -> float:
+    # A literal such as 1e999 is valid JSON, but `float` turns it into
+    # infinity without going through `parse_constant`.
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is out of range for a JSON number")
+    return value
+
+
+def _parse_finite_int(text: str) -> int:
+    # A 1 followed by 400 zeros is the same number as 1e400. `json.loads`
+    # keeps it as an exact int, but Pydantic turns it into infinity for a
+    # float field, so it gets the same range check as a float literal.
+    if not math.isfinite(float(text)):
+        raise ValueError(f"{text} is out of range for a JSON number")
+    return int(text)
 
 
 class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
@@ -121,8 +146,13 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             ``"explanation"`` key.
         """
         try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, TypeError) as exc:
+            data = json.loads(
+                output,
+                parse_constant=_reject_constant,
+                parse_float=_parse_finite_float,
+                parse_int=_parse_finite_int,
+            )
+        except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 
         if isinstance(self._schema, dict):
@@ -169,8 +199,13 @@ class SchemaValidator(pyschema_utils.WithClassInfo, serial_utils.SerialModel):
             A ``(score, metadata)`` tuple.
         """
         try:
-            data = json.loads(output)
-        except (json.JSONDecodeError, TypeError) as exc:
+            data = json.loads(
+                output,
+                parse_constant=_reject_constant,
+                parse_float=_parse_finite_float,
+                parse_int=_parse_finite_int,
+            )
+        except (ValueError, TypeError) as exc:
             return 0.0, {"explanation": f"Output is not valid JSON: {exc}"}
 
         if not isinstance(data, dict):
