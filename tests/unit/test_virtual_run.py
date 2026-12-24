@@ -5,6 +5,7 @@ Tests for virtual run functionality.
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 
 try:
@@ -344,3 +345,45 @@ class TestVirtualRunMethods(OtelTestCase):
         # Test whitespace handling
         result = run._process_array_attribute("  item1  ,  item2  ")
         self.assertEqual(result, ["item1", "item2"])
+
+    def test_process_array_attribute_sequence_cells(self):
+        """Tuples and numpy arrays are expanded like lists.
+
+        `pd.read_parquet` returns list columns as numpy arrays, so each cell
+        must keep its items rather than become one string.
+        """
+        run = Run(
+            run_dao=MagicMock(spec=RunDaoBase),
+            app=MagicMock(),
+            main_method_name="test",
+            tru_session=MagicMock(),
+            object_name="TEST",
+            object_type="EXTERNAL AGENT",
+            object_version="1.0",
+            run_name="test",
+            run_metadata=Run.RunMetadata(),
+            source_info=Run.SourceInfo(
+                name="test", column_spec={}, source_type="TABLE"
+            ),
+        )
+
+        self.assertEqual(
+            run._process_array_attribute(("doc1", "doc2")), ["doc1", "doc2"]
+        )
+        self.assertEqual(
+            run._process_array_attribute(
+                np.array(["doc1", "doc2"], dtype=object)
+            ),
+            ["doc1", "doc2"],
+        )
+        self.assertEqual(
+            run._process_array_attribute(np.array([0.5, 0.25])),
+            ["0.5", "0.25"],
+        )
+        self.assertEqual(
+            run._process_array_attribute(np.array([], dtype=object)), []
+        )
+        # A 0-d array holds a single item.
+        self.assertEqual(
+            run._process_array_attribute(np.array("doc1")), ["doc1"]
+        )
