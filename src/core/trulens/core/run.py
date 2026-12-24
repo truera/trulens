@@ -1595,18 +1595,18 @@ class Run(BaseModel):
         and a permutation p-value.
 
         When *metric_directions* is ``None`` (the default) the method
-        attempts to look up ``higher_is_better`` from the feedback
-        definitions stored by the session.  If a metric's direction
-        cannot be resolved it defaults to ``True`` and a warning is
-        logged once.
+        uses the ``higher_is_better`` recorded when each metric was
+        computed, then the feedback definitions stored by the session.
+        If a metric's direction cannot be resolved it defaults to
+        ``True`` and a warning is logged once.
 
         Args:
             other: The candidate run to compare against.
             tolerance: Minimum absolute score drop to flag an item as
                 *regressed*.  Defaults to ``0.0``.
             metric_directions: Optional override mapping metric name to
-                ``higher_is_better``.  When provided this takes
-                precedence over the stored feedback definitions.
+                ``higher_is_better``.  When provided, neither the recorded
+                directions nor the stored feedback definitions are used.
 
         Returns:
             A :class:`RunDiff` with per-metric comparison results.
@@ -1615,7 +1615,10 @@ class Run(BaseModel):
             ValueError: If the two runs share no inputs or no metrics.
         """
         if metric_directions is None:
-            metric_directions = _lookup_metric_directions(self.tru_session)
+            metric_directions = {
+                **_lookup_metric_directions(self.tru_session),
+                **_recorded_metric_directions(self, other),
+            }
         return compare_runs(
             self,
             other,
@@ -1749,6 +1752,42 @@ def _lookup_metric_directions(tru_session: Any) -> Dict[str, bool]:
         ).get("name", "")
         if name:
             directions[name] = fj.get("higher_is_better", True)
+    return directions
+
+
+def _recorded_metric_directions(*runs: Run) -> Dict[str, bool]:
+    """Derive ``{metric_name: higher_is_better}`` from the runs' eval spans.
+
+    Metrics passed only to ``compute_metrics`` have no stored feedback
+    definition, but each evaluation records its direction, which the records
+    view returns as ``"<metric> direction"``.  If a metric was recorded with
+    both directions, the first one is used and a warning is logged.
+    """
+    suffix = " direction"
+    recorded: Dict[str, List[bool]] = {}
+    for run in runs:
+        details = run.get_record_details()
+        for col in details.columns:
+            if col.endswith(suffix):
+                recorded.setdefault(col[: -len(suffix)], []).extend(
+                    bool(value)
+                    for value in details[col]
+                    if isinstance(value, (bool, np.bool_))
+                )
+
+    directions: Dict[str, bool] = {}
+    for name, values in recorded.items():
+        if not values:
+            continue
+        directions[name] = values[0]
+        if len(set(values)) > 1:
+            logger.warning(
+                "Metric '%s' was recorded with both higher_is_better=True and "
+                "higher_is_better=False; comparing with higher_is_better=%s. "
+                "Pass metric_directions to override.",
+                name,
+                values[0],
+            )
     return directions
 
 
