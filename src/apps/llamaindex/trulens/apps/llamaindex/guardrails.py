@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any, List
 
@@ -88,7 +89,45 @@ class WithFeedbackFilterNodes(RetrieverQueryEngine):
         """
         # Get relevant docs using super class:
         nodes = self.query_engine.retrieve(query_bundle=query)
+        return self.query_engine.synthesize(
+            query_bundle=query, nodes=self._filter_nodes(query, nodes), **kwargs
+        )
 
+    async def aquery(
+        self, query: QueryBundle, **kwargs: Any
+    ) -> List[NodeWithScore]:
+        """
+        The async counterpart of `query`.
+
+        Args:
+            query (QueryBundle): The query bundle to search for relevant nodes.
+            **kwargs: additional keyword arguments.
+
+        Returns:
+            List[NodeWithScore]: a list of filtered, relevant nodes.
+        """
+        nodes = await self.query_engine.aretrieve(query_bundle=query)
+        # Feedback functions are synchronous, so wait for them off the event loop.
+        filtered_nodes = await asyncio.to_thread(
+            self._filter_nodes, query, nodes
+        )
+        return await self.query_engine.asynthesize(
+            query_bundle=query, nodes=filtered_nodes, **kwargs
+        )
+
+    def _filter_nodes(
+        self, query: QueryBundle, nodes: List[NodeWithScore]
+    ) -> List[NodeWithScore]:
+        """
+        Keep the nodes that meet the minimum threshold.
+
+        Args:
+            query (QueryBundle): The query bundle the nodes were retrieved for.
+            nodes (List[NodeWithScore]): The retrieved nodes.
+
+        Returns:
+            List[NodeWithScore]: a list of filtered, relevant nodes.
+        """
         # Evaluate the filter on each node in parallel. Results are read back
         # in retrieval order so the kept nodes keep the retriever's ranking.
         with ThreadPoolExecutor(max_workers=max(1, len(nodes))) as ex:
@@ -121,7 +160,4 @@ class WithFeedbackFilterNodes(RetrieverQueryEngine):
                 ):
                     filtered.append(node)
 
-        filtered_nodes = list(filtered)
-        return self.query_engine.synthesize(
-            query_bundle=query, nodes=filtered_nodes, **kwargs
-        )
+        return filtered

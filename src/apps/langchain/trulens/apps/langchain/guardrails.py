@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any, List
 
@@ -86,7 +87,44 @@ class WithFeedbackFilterDocuments(VectorStoreRetriever):
         """
         # Get relevant docs using super class:
         docs = super()._get_relevant_documents(query, run_manager=run_manager)
+        return self._filter_documents(query, docs)
 
+    # Signature must match
+    # langchain.schema.retriever.BaseRetriever._aget_relevant_documents .
+    async def _aget_relevant_documents(
+        self, query: str, *, run_manager
+    ) -> List[Document]:
+        """
+        The async counterpart of `_get_relevant_documents`, used by `ainvoke`.
+
+        Args:
+            query: str - the query string to search for relevant documents.
+
+            run_manager: AsyncRunManager - the run manager to handle document retrieval.
+
+        Returns:
+        - List[Document]: a list of filtered, relevant documents.
+        """
+        docs = await super()._aget_relevant_documents(
+            query, run_manager=run_manager
+        )
+        # Feedback functions are synchronous, so wait for them off the event loop.
+        return await asyncio.to_thread(self._filter_documents, query, docs)
+
+    def _filter_documents(
+        self, query: str, docs: List[Document]
+    ) -> List[Document]:
+        """
+        Keep the documents that meet the minimum threshold.
+
+        Args:
+            query: str - the query string the documents were retrieved for.
+
+            docs: List[Document] - the retrieved documents.
+
+        Returns:
+        - List[Document]: a list of filtered, relevant documents.
+        """
         # Evaluate the filter on each, in parallel. Results are read back in
         # retrieval order so the kept documents keep the retriever's ranking.
         with threading_utils.ThreadPoolExecutor(
