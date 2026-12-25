@@ -170,6 +170,12 @@ def run_evolution(
         is a list of ``(best_prompt_in_generation, best_score_in_generation)``
         pairs, one entry per generation.
     """
+    if n_generations < 1:
+        raise ValueError(
+            f"n_generations ({n_generations}) must be at least 1"
+        )
+    if top_k < 1:
+        raise ValueError(f"top_k ({top_k}) must be at least 1")
     if top_k >= population_size:
         raise ValueError(
             f"top_k ({top_k}) must be less than population_size ({population_size})"

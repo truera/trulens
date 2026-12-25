@@ -213,6 +213,50 @@ class TestRunEvolution(TestCase):
                 top_k=3,
             )
 
+    def test_top_k_must_be_at_least_one(self):
+        for invalid_top_k in (0, -1):
+            with self.subTest(top_k=invalid_top_k):
+                calls = 0
+
+                def _counting_fitness(prompt: str) -> float:
+                    nonlocal calls
+                    calls += 1
+                    return 0.5
+
+                with self.assertRaises(ValueError) as ctx:
+                    run_evolution(
+                        base_prompt="x",
+                        fitness_fn=_counting_fitness,
+                        mutate_fn=_mutate,
+                        n_generations=2,
+                        population_size=3,
+                        top_k=invalid_top_k,
+                    )
+                self.assertIn("top_k", str(ctx.exception))
+                self.assertEqual(calls, 0)
+
+    def test_n_generations_must_be_at_least_one(self):
+        for invalid_n in (0, -1):
+            with self.subTest(n_generations=invalid_n):
+                calls = 0
+
+                def _counting_fitness(prompt: str) -> float:
+                    nonlocal calls
+                    calls += 1
+                    return 0.5
+
+                with self.assertRaises(ValueError) as ctx:
+                    run_evolution(
+                        base_prompt="x",
+                        fitness_fn=_counting_fitness,
+                        mutate_fn=_mutate,
+                        n_generations=invalid_n,
+                        population_size=3,
+                        top_k=1,
+                    )
+                self.assertIn("n_generations", str(ctx.exception))
+                self.assertEqual(calls, 0)
+
     def test_evolution_improves_with_length_fitness(self):
         """Longer prompts score higher; mutating by appending should trend up."""
         fitness = self._make_fitness(_length_score)
