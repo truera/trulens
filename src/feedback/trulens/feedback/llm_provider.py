@@ -4405,15 +4405,35 @@ class LLMProvider(core_provider.Provider):
             except json.JSONDecodeError:
                 return value
 
-        def contains_text(value: Any, text: str) -> bool:
-            value = decoded(value)
-            if isinstance(value, str):
-                return text in value
-            if isinstance(value, dict):
-                return any(contains_text(item, text) for item in value.values())
-            if isinstance(value, (list, tuple)):
-                return any(contains_text(item, text) for item in value)
-            return False
+        def command_inputs(span: Dict[str, Any]) -> Iterable[str]:
+            native_event = matching_value(
+                span, ("coding.agent.native.event", "native.event")
+            )
+            tool_name = matching_value(
+                span, ("tool.name", "call.function", "mcp.tool.name")
+            )
+            shell_input = str(native_event).lower() in {
+                "beforeshellexecution",
+                "aftershellexecution",
+            } or str(tool_name).lower() in {
+                "bash",
+                "shell",
+                "terminal",
+                "exec_command",
+                "run_terminal_cmd",
+            }
+            for suffix in (
+                "tool.call.arguments",
+                "call.kwargs.input",
+                "mcp.input.arguments",
+            ):
+                arguments = decoded(matching_value(span, (suffix,)))
+                if isinstance(arguments, dict):
+                    command = arguments.get("command")
+                    if isinstance(command, str):
+                        yield command
+                elif shell_input and isinstance(arguments, str):
+                    yield arguments
 
         edit_tool_names = {
             "afterfileedit",
@@ -4549,17 +4569,9 @@ class LLMProvider(core_provider.Provider):
             command_ran = False
             matching_span_ids = []
             for span in executed_spans:
-                arguments = matching_values(
-                    span,
-                    (
-                        "tool.call.arguments",
-                        "call.kwargs.input",
-                        "mcp.input.arguments",
-                    ),
-                )
                 command_matched = any(
-                    contains_text(arguments_value, required_command)
-                    for arguments_value in arguments
+                    required_command in command
+                    for command in command_inputs(span)
                 )
                 if command_matched:
                     command_ran = True

@@ -3,6 +3,7 @@
 import json
 from unittest import mock
 
+import pytest
 from trulens.feedback import llm_provider
 from trulens.feedback import output_schemas
 from trulens.feedback import templates
@@ -220,6 +221,52 @@ def test_project_rule_adherence_read_is_not_an_edit() -> None:
     assert score == 1.0
     assert reason["rules"][0]["verdict"] == "followed"
     assert reason["rules"][0]["span_ids"] == []
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "native_event", "arguments", "verdict"),
+    [
+        ("Grep", "PostToolUse", {"pattern": "ruff check"}, "violated"),
+        (
+            "Write",
+            "PostToolUse",
+            {"file_path": "notes.txt", "content": "TODO: ruff check"},
+            "violated",
+        ),
+        ("Grep", "PostToolUse", "ruff check", "violated"),
+        ("Bash", "PostToolUse", {"command": "ruff check"}, "followed"),
+        ("Bash", "PostToolUse", "ruff check", "followed"),
+        (None, "afterShellExecution", "ruff check", "followed"),
+    ],
+)
+def test_required_command_matches_only_command_inputs(
+    tool_name, native_event, arguments, verdict
+) -> None:
+    response = output_schemas.ProjectRuleAdherenceResponse(evaluations=[])
+    provider = _provider_with_response(response)
+    span = {
+        "span_id": "tool-span",
+        "trulens.coding_agent.native_event": native_event,
+        "gen_ai.tool.call.arguments": arguments,
+        "gen_ai.tool.call.result": "success",
+    }
+    if tool_name is not None:
+        span["gen_ai.tool.name"] = tool_name
+
+    score, reason = (
+        llm_provider.LLMProvider.project_rule_adherence_with_cot_reasons(
+            provider,
+            rules="Run the repository lint command.",
+            trace=json.dumps({"spans": [span]}),
+            required_commands=["ruff check"],
+        )
+    )
+
+    assert score == (1.0 if verdict == "followed" else 0.0)
+    assert reason["rules"][0]["verdict"] == verdict
+    assert reason["rules"][0]["span_ids"] == (
+        ["tool-span"] if verdict == "followed" else []
+    )
 
 
 def test_project_rule_adherence_ignores_commands_in_tool_results() -> None:
