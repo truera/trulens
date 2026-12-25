@@ -241,6 +241,35 @@ def test_tool_argument_validity_allows_identical_duplicate_schemas():
     assert meta["schema_errors"] == []
 
 
+def test_tool_argument_validity_excludes_all_calls_for_failed_schema():
+    definitions = {
+        "search": {
+            "type": "object",
+            "properties": {"query": {"$ref": "#/$defs/missing"}},
+        },
+        "other": {"type": "object"},
+    }
+    calls = [
+        {"name": "search", "span_id": "initial-valid", "arguments": {}},
+        {"name": "search", "span_id": "initial-invalid", "arguments": "bad"},
+        {
+            "name": "search",
+            "span_id": "broken-ref",
+            "arguments": {"query": "x"},
+        },
+        {"name": "other", "span_id": "unaffected", "arguments": "not-json"},
+    ]
+    for ordered_calls in (calls, list(reversed(calls))):
+        score, meta = tool_argument_validity(ordered_calls, definitions)
+        assert score == 0.0
+        assert meta["num_calls_with_known_schema"] == 1
+        assert meta["num_valid_calls"] == 0
+        assert [call["span_id"] for call in meta["invalid_calls"]] == [
+            "unaffected"
+        ]
+        assert [error["name"] for error in meta["schema_errors"]] == ["search"]
+
+
 def test_tool_argument_validity_reports_malformed_schemas():
     calls = [
         {"span_id": "bad-type", "name": "bad_type", "arguments": {}},

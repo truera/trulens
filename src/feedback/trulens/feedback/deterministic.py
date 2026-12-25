@@ -74,8 +74,8 @@ def tool_argument_validity(
         except Exception as exc:
             schema_errors[name] = str(exc)
 
-    known_calls = 0
-    valid_calls = 0
+    known_by_tool: Dict[str, int] = {}
+    valid_by_tool: Dict[str, int] = {}
     invalid_calls: List[Dict[str, Any]] = []
     for call in tool_calls:
         if not isinstance(call, dict):
@@ -95,7 +95,7 @@ def tool_argument_validity(
             try:
                 arguments = json.loads(arguments)
             except json.JSONDecodeError as exc:
-                known_calls += 1
+                known_by_tool[name] = known_by_tool.get(name, 0) + 1
                 invalid_calls.append({
                     "span_id": call.get("span_id"),
                     "name": name,
@@ -111,9 +111,9 @@ def tool_argument_validity(
             schema_errors[name] = str(exc)
             validators.pop(name, None)
             continue
-        known_calls += 1
+        known_by_tool[name] = known_by_tool.get(name, 0) + 1
         if not errors:
-            valid_calls += 1
+            valid_by_tool[name] = valid_by_tool.get(name, 0) + 1
             continue
         invalid_calls.append({
             "span_id": call.get("span_id"),
@@ -121,9 +121,15 @@ def tool_argument_validity(
             "errors": [error.message for error in errors],
         })
 
+    # A schema may fail only when a particular input reaches an unresolved
+    # reference. Exclude earlier results for that tool as well as later calls.
+    known_calls = sum(known_by_tool.get(name, 0) for name in validators)
+    valid_calls = sum(valid_by_tool.get(name, 0) for name in validators)
     score = valid_calls / known_calls if known_calls else None
     return score, {
-        "invalid_calls": invalid_calls,
+        "invalid_calls": [
+            call for call in invalid_calls if call["name"] in validators
+        ],
         "schema_errors": [
             {"name": name, "error": error}
             for name, error in schema_errors.items()
