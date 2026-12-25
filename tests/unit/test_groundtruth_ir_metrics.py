@@ -9,9 +9,13 @@ yielding NDCG > 1. Both metrics are ratios bounded to [0, 1].
 
 from __future__ import annotations
 
+import json
 import math
+import pathlib
+import tempfile
 import unittest
 
+import pytest
 from trulens.feedback.dummy.provider import DummyProvider
 from trulens.feedback.groundtruth import GroundTruthAgreement
 
@@ -113,6 +117,117 @@ class TestIRMetricZeroScoreGoldenChunks(unittest.TestCase):
         self.assertEqual(a.mrr("q", ["B"]), 0.0)
         self.assertEqual(a.ir_hit_rate("q", ["B"], k=1), 0.0)
         self.assertEqual(a.precision_at_k("q", ["B"], k=1), 0.0)
+
+
+class TestIRMetricGoldenChunkScoreKeys(unittest.TestCase):
+    """`expected_score` is the documented key for a golden chunk's relevance.
+
+    `TruBEIRDataLoader` writes it too. Only `expect_score` was read, so every
+    chunk annotated with `expected_score` counted as fully relevant.
+    """
+
+    def test_expected_score_grades_ndcg(self):
+        a = _agreement([
+            {"text": "A", "expected_score": 2},
+            {"text": "B", "expected_score": 1},
+        ])
+        discount = 1 / math.log2(3)
+        self.assertAlmostEqual(
+            a.ndcg_at_k("q", ["B", "A"], k=2),
+            (1 + 2 * discount) / (2 + 1 * discount),
+        )
+        self.assertAlmostEqual(a.ndcg_at_k("q", ["A", "B"], k=2), 1.0)
+
+    def test_expected_score_zero_is_not_relevant(self):
+        a = _agreement([
+            {"text": "A", "expected_score": 1},
+            {"text": "B", "expected_score": 0},
+        ])
+        self.assertEqual(a.ndcg_at_k("q", ["B"], k=1), 0.0)
+        self.assertEqual(a.precision_at_k("q", ["B"], k=1), 0.0)
+        self.assertEqual(a.mrr("q", ["B"]), 0.0)
+        self.assertEqual(a.ir_hit_rate("q", ["B"], k=1), 0.0)
+        self.assertEqual(a.recall_at_k("q", ["A"], k=1), 1.0)
+
+    def test_expect_score_wins_when_both_keys_are_set(self):
+        a = _agreement([
+            {"text": "A", "expect_score": 1, "expected_score": 0},
+            {"text": "B", "expect_score": 0, "expected_score": 1},
+        ])
+        self.assertEqual(a.ndcg_at_k("q", ["A"], k=1), 1.0)
+        self.assertEqual(a.ir_hit_rate("q", ["B"], k=1), 0.0)
+
+    def test_missing_score_counts_as_not_annotated(self):
+        # Parquet fills a key that only some chunks have with None. An empty CSV
+        # cell is NaN with pandas ("nan" as text) and "" with the csv module.
+        for key in ("expect_score", "expected_score"):
+            for missing in (None, float("nan"), "", "nan"):
+                with self.subTest(key=key, missing=missing):
+                    a = _agreement([{"text": "A", key: missing}])
+                    self.assertEqual(a.ndcg_at_k("q", ["A"], k=1), 1.0)
+                    self.assertEqual(a.recall_at_k("q", ["A"], k=1), 1.0)
+
+    def test_negative_score_counts_as_zero(self):
+        # Some BEIR qrels have -1 or -2 labels. trec_eval gives them no gain.
+        for key in ("expect_score", "expected_score"):
+            with self.subTest(key=key):
+                a = _agreement([{"text": "A", key: 2}, {"text": "B", key: -1}])
+                self.assertEqual(a.ndcg_at_k("q", ["B"], k=1), 0.0)
+                self.assertEqual(a.ir_hit_rate("q", ["B"], k=1), 0.0)
+                self.assertEqual(a.ndcg_at_k("q", ["A"], k=1), 1.0)
+                self.assertEqual(a.recall_at_k("q", ["A"], k=1), 1.0)
+
+    def test_score_stored_as_text(self):
+        for key in ("expect_score", "expected_score"):
+            with self.subTest(key=key):
+                a = _agreement([
+                    {"text": "A", key: "1"},
+                    {"text": "B", key: "0"},
+                ])
+                self.assertEqual(a.ndcg_at_k("q", ["A"], k=1), 1.0)
+                self.assertEqual(a.recall_at_k("q", ["A"], k=1), 1.0)
+                self.assertEqual(a.ndcg_at_k("q", ["B"], k=1), 0.0)
+                self.assertEqual(a.ir_hit_rate("q", ["B"], k=1), 0.0)
+
+    def test_text_that_is_no_number_raises(self):
+        for key in ("expect_score", "expected_score"):
+            with self.subTest(key=key):
+                a = _agreement([{"text": "A", key: "high"}])
+                with self.assertRaisesRegex(ValueError, f"`{key}`.*'high'"):
+                    a.ndcg_at_k("q", ["A"], k=1)
+
+    @pytest.mark.optional
+    def test_graded_qrels_from_beir_loader(self):
+        from trulens.benchmark.benchmark_frameworks.dataset import beir_loader
+
+        with tempfile.TemporaryDirectory() as folder:
+            # The zip and its folder exist, so nothing is downloaded.
+            pathlib.Path(folder, "tiny.zip").touch()
+            root = pathlib.Path(folder, "tiny")
+            (root / "qrels").mkdir(parents=True)
+            (root / "corpus.jsonl").write_text(
+                "\n".join(
+                    json.dumps({"_id": text, "title": "", "text": text})
+                    for text in ("A", "B", "C")
+                )
+            )
+            (root / "queries.jsonl").write_text(
+                json.dumps({"_id": "q1", "text": "q", "metadata": {}})
+            )
+            (root / "qrels" / "test.tsv").write_text(
+                "query-id\tcorpus-id\tscore\nq1\tA\t2\nq1\tB\t1\nq1\tC\t0\n"
+            )
+            df = beir_loader.TruBEIRDataLoader(
+                folder, "tiny"
+            ).load_dataset_to_df()
+
+        a = GroundTruthAgreement(ground_truth=df, provider=DummyProvider())
+        self.assertAlmostEqual(
+            a.ndcg_at_k("q", ["B", "A"], k=2),
+            (1 + 2 / math.log2(3)) / (2 + 1 / math.log2(3)),
+        )
+        self.assertEqual(a.ir_hit_rate("q", ["C"], k=1), 0.0)
+        self.assertEqual(a.recall_at_k("q", ["A", "B"], k=2), 1.0)
 
 
 if __name__ == "__main__":

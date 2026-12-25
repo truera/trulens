@@ -54,6 +54,29 @@ def _dcg(scores: list[float]) -> float:
     return sum(score / np.log2(i + 2) for i, score in enumerate(scores))
 
 
+def _golden_chunk_score(chunk: dict) -> float:
+    """Relevance score a golden chunk is annotated with, or 1 if it has none.
+
+    `expected_score` is the documented key and the one `TruBEIRDataLoader`
+    writes. `expect_score` is read first because it used to be the only key
+    read here. None, NaN (also the text "nan") and "" mean no annotation. A
+    score below 0 counts as 0, as in trec_eval.
+    """
+    for key in ("expect_score", "expected_score"):
+        score = chunk.get(key)
+        if pd.isna(score) or score == "":
+            continue
+        try:
+            value = float(score)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"`{key}` of a golden chunk must be a number; got {score!r}."
+            ) from e
+        if not np.isnan(value):
+            return max(value, 0.0)
+    return 1.0
+
+
 def _relevant_golden_chunks(
     golden_chunks_and_scores: list[tuple[str, float]],
 ) -> set[str]:
@@ -281,7 +304,7 @@ class GroundTruthAgreement(
         golden_context_chunks = [
             (
                 chunk["text"],
-                chunk.get("expect_score", 1),
+                _golden_chunk_score(chunk),
             )
             for qr in self.ground_truth
             for chunk in qr["expected_chunks"]
