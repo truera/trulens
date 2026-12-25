@@ -2,13 +2,141 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from trulens.core.utils import imports as import_utils
+
+with import_utils.OptionalImports(
+    messages=import_utils.format_import_errors(
+        "jsonschema", purpose="validating tool call arguments"
+    )
+) as _jsonschema_opt:
+    import jsonschema
 
 __all__ = [
     "DEFAULT_FALLBACK_PHRASES",
     "conversation_repetition",
+    "tool_argument_validity",
 ]
+
+
+def tool_argument_validity(
+    tool_calls: List[Dict[str, Any]],
+    tool_definitions: Dict[str, Any] | List[Dict[str, Any]],
+) -> Tuple[Optional[float], Dict[str, Any]]:
+    """Validate tool-call arguments against their recorded JSON schemas.
+
+    Provider tool schemas are available only when
+    ``TRULENS_CAPTURE_TOOL_PAYLOADS=true`` is set before tracing. MCP input
+    schemas are recorded separately and do not require that flag.
+
+    Calls whose tool name has no known schema are excluded from the score.
+    Conflicting schemas for the same name are reported in `schema_errors`,
+    and calls to that tool are excluded from the score.
+    Invalid calls are reported with their span ids and validation errors.
+    """
+    _jsonschema_opt.assert_installed(jsonschema)
+
+    definitions: Dict[str, Any] = {}
+    schema_errors: Dict[str, str] = {}
+    definition_groups = (
+        tool_definitions
+        if isinstance(tool_definitions, list)
+        else [tool_definitions]
+    )
+    for group in definition_groups:
+        if not isinstance(group, dict):
+            continue
+        for name, schema in group.items():
+            if name in schema_errors:
+                continue
+            if name not in definitions:
+                definitions[name] = schema
+                continue
+            try:
+                identical = json.dumps(
+                    definitions[name], sort_keys=True
+                ) == json.dumps(schema, sort_keys=True)
+            except (TypeError, ValueError):
+                identical = False
+            if not identical:
+                schema_errors[name] = "Conflicting recorded schemas."
+                del definitions[name]
+
+    validators: Dict[str, Any] = {}
+    for name, schema in definitions.items():
+        try:
+            validator_class = jsonschema.validators.validator_for(schema)
+            validator_class.check_schema(schema)
+            validators[name] = validator_class(schema)
+        except Exception as exc:
+            schema_errors[name] = str(exc)
+
+    known_by_tool: Dict[str, int] = {}
+    valid_by_tool: Dict[str, int] = {}
+    invalid_calls: List[Dict[str, Any]] = []
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            continue
+        name = call.get("name")
+        if name not in validators:
+            continue
+        arguments = call.get("arguments")
+        # Tool providers may omit arguments for a no-parameter call or record
+        # them as an empty string. Treat those representations as an empty
+        # object and let the recorded schema decide whether that is valid.
+        if arguments is None or (
+            isinstance(arguments, str) and not arguments.strip()
+        ):
+            arguments = {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError as exc:
+                known_by_tool[name] = known_by_tool.get(name, 0) + 1
+                invalid_calls.append({
+                    "span_id": call.get("span_id"),
+                    "name": name,
+                    "errors": [f"Arguments are not valid JSON: {exc.msg}"],
+                })
+                continue
+        try:
+            errors = sorted(
+                validators[name].iter_errors(arguments),
+                key=lambda error: list(error.path),
+            )
+        except Exception as exc:
+            schema_errors[name] = str(exc)
+            validators.pop(name, None)
+            continue
+        known_by_tool[name] = known_by_tool.get(name, 0) + 1
+        if not errors:
+            valid_by_tool[name] = valid_by_tool.get(name, 0) + 1
+            continue
+        invalid_calls.append({
+            "span_id": call.get("span_id"),
+            "name": name,
+            "errors": [error.message for error in errors],
+        })
+
+    # A schema may fail only when a particular input reaches an unresolved
+    # reference. Exclude earlier results for that tool as well as later calls.
+    known_calls = sum(known_by_tool.get(name, 0) for name in validators)
+    valid_calls = sum(valid_by_tool.get(name, 0) for name in validators)
+    score = valid_calls / known_calls if known_calls else None
+    return score, {
+        "invalid_calls": [
+            call for call in invalid_calls if call["name"] in validators
+        ],
+        "schema_errors": [
+            {"name": name, "error": error}
+            for name, error in schema_errors.items()
+        ],
+        "num_calls_with_known_schema": known_calls,
+        "num_valid_calls": valid_calls,
+    }
 
 
 #: Fallback phrases checked by [conversation_repetition][trulens.feedback.
