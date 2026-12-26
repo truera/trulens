@@ -582,35 +582,33 @@ class OpenAICallback(core_endpoint.EndpointCallback):
     def handle_generation_chunk(self, response: Any) -> None:
         super().handle_generation_chunk(response=response)
 
-        try:
-            usage = getattr(response, "usage", None)
-            if usage is not None:
-                self.handle_generation_usage(
-                    getattr(response, "model", "") or "", usage
-                )
-                self.chunks = []
-                return response
-
-            if hasattr(response, "choices"):
-                choices = response.choices
-
-                for choice in choices:
-                    if choice.finish_reason is not None:
-                        llm_result = LLMResult(
-                            llm_output=dict(
-                                token_usage={},
-                                model_name=response.model or "",
-                            ),
-                            generations=[self.chunks],
-                        )
-                        self.chunks = []
-                        self.handle_generation(response=llm_result)
-                    else:
-                        if hasattr(choice, "delta"):
-                            self.chunks.append({"text": choice.delta.content})
-
-        finally:
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.handle_generation_usage(
+                getattr(response, "model", "") or "", usage
+            )
+            self.chunks = []
             return response
+
+        if hasattr(response, "choices"):
+            choices = response.choices
+
+            for choice in choices:
+                if choice.finish_reason is not None:
+                    llm_result = LLMResult(
+                        llm_output=dict(
+                            token_usage={},
+                            model_name=response.model or "",
+                        ),
+                        generations=[self.chunks],
+                    )
+                    self.chunks = []
+                    self.handle_generation(response=llm_result)
+                else:
+                    if hasattr(choice, "delta"):
+                        self.chunks.append({"text": choice.delta.content})
+
+        return response
 
     def handle_generation(self, response: LLMResult) -> None:
         super().handle_generation(response)
