@@ -232,7 +232,10 @@ class TestRunEvolution(TestCase):
                         population_size=3,
                         top_k=invalid_top_k,
                     )
-                self.assertIn("top_k", str(ctx.exception))
+                self.assertEqual(
+                    str(ctx.exception),
+                    f"top_k ({invalid_top_k}) must be at least 1",
+                )
                 self.assertEqual(calls, 0)
 
     def test_n_generations_must_be_at_least_one(self):
@@ -254,7 +257,10 @@ class TestRunEvolution(TestCase):
                         population_size=3,
                         top_k=1,
                     )
-                self.assertIn("n_generations", str(ctx.exception))
+                self.assertEqual(
+                    str(ctx.exception),
+                    f"n_generations ({invalid_n}) must be at least 1",
+                )
                 self.assertEqual(calls, 0)
 
     def test_evolution_improves_with_length_fitness(self):
