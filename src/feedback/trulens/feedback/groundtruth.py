@@ -72,8 +72,13 @@ def _golden_chunk_score(chunk: dict) -> float:
             raise ValueError(
                 f"`{key}` of a golden chunk must be a number; got {score!r}."
             ) from e
-        if not np.isnan(value):
-            return max(value, 0.0)
+        if np.isnan(value):
+            continue
+        if np.isinf(value):
+            raise ValueError(
+                f"`{key}` of a golden chunk must be finite; got {score!r}."
+            )
+        return max(value, 0.0)
     return 1.0
 
 

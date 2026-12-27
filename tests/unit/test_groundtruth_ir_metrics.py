@@ -196,6 +196,18 @@ class TestIRMetricGoldenChunkScoreKeys(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"`{key}`.*'high'"):
                     a.ndcg_at_k("q", ["A"], k=1)
 
+    def test_infinite_score_raises(self):
+        # With an infinite grade, nDCG would be inf / inf, so NaN.
+        for key in ("expect_score", "expected_score"):
+            for score in (float("inf"), float("-inf"), "inf", "-inf"):
+                with self.subTest(key=key, score=score):
+                    a = _agreement([
+                        {"text": "A", key: score},
+                        {"text": "B", key: 1},
+                    ])
+                    with self.assertRaisesRegex(ValueError, f"`{key}`.*finite"):
+                        a.ndcg_at_k("q", ["A"], k=1)
+
     @pytest.mark.optional
     def test_graded_qrels_from_beir_loader(self):
         from trulens.benchmark.benchmark_frameworks.dataset import beir_loader
