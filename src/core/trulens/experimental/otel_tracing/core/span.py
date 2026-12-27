@@ -212,31 +212,43 @@ def set_user_defined_attributes(
         else:
             set_span_attribute_safely(span, key, value)
     if cost_attributes:
-        attributes_so_far = dict(getattr(span, "attributes", {}))
-        if attributes_so_far:
-            for cost_field in [
-                SpanAttributes.COST.COST,
-                SpanAttributes.COST.NUM_TOKENS,
-                SpanAttributes.COST.NUM_PROMPT_TOKENS,
-                SpanAttributes.COST.NUM_COMPLETION_TOKENS,
-            ]:
-                cost_attributes[cost_field] = cost_attributes.get(
-                    cost_field, 0
-                ) + attributes_so_far.get(cost_field, 0)
-            currency = attributes_so_far.get(SpanAttributes.COST.CURRENCY, None)
-            model = attributes_so_far.get(SpanAttributes.COST.MODEL, None)
-            if currency not in [
-                None,
-                cost_attributes.get(SpanAttributes.COST.CURRENCY),
-            ]:
-                cost_attributes[SpanAttributes.COST.CURRENCY] = "mixed"
-            if model not in [
-                None,
-                cost_attributes.get(SpanAttributes.COST.MODEL),
-            ]:
-                cost_attributes[SpanAttributes.COST.MODEL] = "mixed"
-            for k, v in cost_attributes.items():
-                set_span_attribute_safely(span, k, v)
+        # Several provider calls can land on the same span, for example when
+        # a cost computer writes to the current span instead of opening a new
+        # one. Numeric fields therefore add to what is already there. A
+        # field the new call does not report keeps its old value, and a
+        # field neither call reported is left unset rather than written as
+        # zero. This also runs when the span has no attributes yet, which
+        # is the case for a span the caller opened themselves.
+        attributes_so_far = dict(getattr(span, "attributes", None) or {})
+        for cost_field in [
+            SpanAttributes.COST.COST,
+            SpanAttributes.COST.NUM_TOKENS,
+            SpanAttributes.COST.NUM_PROMPT_TOKENS,
+            SpanAttributes.COST.NUM_COMPLETION_TOKENS,
+            SpanAttributes.COST.NUM_REASONING_TOKENS,
+        ]:
+            new_value = cost_attributes.get(cost_field)
+            if new_value is None:
+                cost_attributes.pop(cost_field, None)
+                continue
+            old_value = attributes_so_far.get(cost_field)
+            if old_value is not None:
+                cost_attributes[cost_field] = new_value + old_value
+        for cost_field in [
+            SpanAttributes.COST.CURRENCY,
+            SpanAttributes.COST.MODEL,
+        ]:
+            new_value = cost_attributes.get(cost_field)
+            if new_value is None:
+                # Not reported by this call, so it does not disagree with
+                # the value already on the span.
+                cost_attributes.pop(cost_field, None)
+                continue
+            old_value = attributes_so_far.get(cost_field)
+            if old_value is not None and old_value != new_value:
+                cost_attributes[cost_field] = "mixed"
+        for k, v in cost_attributes.items():
+            set_span_attribute_safely(span, k, v)
 
 
 """
