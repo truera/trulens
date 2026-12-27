@@ -121,6 +121,91 @@ class TestOtelSpan(TestCase):
                     attributes=attributes_invalid,  # type: ignore
                 )
 
+    def test_set_user_defined_cost_attributes(self) -> None:
+        class RecordingSpan:
+            def __init__(self, attributes=None):
+                self.attributes = dict(attributes or {})
+
+            def set_attribute(self, key, value):
+                self.attributes[key] = value
+
+        cost = SpanAttributes.COST
+
+        with self.subTest("Cost is written to a span with no attributes"):
+            span = RecordingSpan()
+            set_user_defined_attributes(
+                span,
+                attributes={
+                    cost.COST: 1.5,
+                    cost.NUM_TOKENS: 10,
+                    cost.CURRENCY: "USD",
+                    cost.MODEL: "model-a",
+                },
+            )
+            self.assertEqual(span.attributes[cost.COST], 1.5)
+            self.assertEqual(span.attributes[cost.NUM_TOKENS], 10)
+            self.assertEqual(span.attributes[cost.CURRENCY], "USD")
+            self.assertEqual(span.attributes[cost.MODEL], "model-a")
+            # Fields nobody reported are not invented as zero.
+            self.assertNotIn(cost.NUM_PROMPT_TOKENS, span.attributes)
+            self.assertNotIn(cost.NUM_COMPLETION_TOKENS, span.attributes)
+
+        with self.subTest("Repeated calls add up, reasoning tokens too"):
+            span = RecordingSpan({SpanAttributes.SPAN_TYPE: "generation"})
+            for cost_value, reasoning_tokens in [(1.0, 5), (2.0, 7)]:
+                set_user_defined_attributes(
+                    span,
+                    attributes={
+                        cost.COST: cost_value,
+                        cost.NUM_TOKENS: 10,
+                        cost.NUM_REASONING_TOKENS: reasoning_tokens,
+                        cost.CURRENCY: "USD",
+                        cost.MODEL: "model-a",
+                    },
+                )
+            self.assertEqual(span.attributes[cost.COST], 3.0)
+            self.assertEqual(span.attributes[cost.NUM_TOKENS], 20)
+            self.assertEqual(span.attributes[cost.NUM_REASONING_TOKENS], 12)
+
+            with self.subTest("Omitting currency and model keeps them"):
+                set_user_defined_attributes(span, attributes={cost.COST: 0.5})
+                self.assertEqual(span.attributes[cost.COST], 3.5)
+                self.assertEqual(span.attributes[cost.CURRENCY], "USD")
+                self.assertEqual(span.attributes[cost.MODEL], "model-a")
+
+            with self.subTest("A different currency and model is mixed"):
+                set_user_defined_attributes(
+                    span,
+                    attributes={
+                        cost.CURRENCY: "EUR",
+                        cost.MODEL: "model-b",
+                    },
+                )
+                self.assertEqual(span.attributes[cost.CURRENCY], "mixed")
+                self.assertEqual(span.attributes[cost.MODEL], "mixed")
+
+        with self.subTest("Model alone does not invent a zero cost"):
+            span = RecordingSpan({SpanAttributes.SPAN_TYPE: "generation"})
+            set_user_defined_attributes(
+                span, attributes={cost.MODEL: "model-a"}
+            )
+            self.assertEqual(span.attributes[cost.MODEL], "model-a")
+            self.assertNotIn(cost.COST, span.attributes)
+            self.assertNotIn(cost.NUM_TOKENS, span.attributes)
+
+        with self.subTest("None values neither raise nor overwrite"):
+            span = RecordingSpan({
+                SpanAttributes.SPAN_TYPE: "generation",
+                cost.COST: 1.5,
+                cost.MODEL: "model-a",
+            })
+            set_user_defined_attributes(
+                span,
+                attributes={cost.COST: None, cost.MODEL: None},
+            )
+            self.assertEqual(span.attributes[cost.COST], 1.5)
+            self.assertEqual(span.attributes[cost.MODEL], "model-a")
+
     def test__convert_to_valid_span_attribute_type(self) -> None:
         class NonJsonifiable:
             def __str__(self):
