@@ -166,7 +166,7 @@ class GoldenSetSample:
             ts = record.get("ts")
             if ts is not None and not isinstance(ts, str):
                 record["ts"] = "" if pd.isna(ts) else str(ts)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(records, f, indent=2, default=str)
 
 
@@ -324,7 +324,10 @@ class GoldenSetGenerator:
             df = source.copy()
         elif isinstance(source, str):
             if source.lower().endswith(".json"):
-                with open(source) as f:
+                # JSON is UTF-8 (`pd.read_csv` below reads UTF-8 too); the
+                # locale would garble non-English annotations on Windows.
+                # utf-8-sig also accepts the BOM some Windows editors add.
+                with open(source, encoding="utf-8-sig") as f:
                     df = pd.DataFrame(json.load(f))
             else:
                 df = pd.read_csv(source)
