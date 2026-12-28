@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import contextmanager
 import inspect
 import logging
@@ -107,49 +108,51 @@ class context_filter:
                 "Specify `keyword_for_prompt` to avoid this warning."
             )
 
-        def wrapper(*args, **kwargs):
-            bindings = sig.bind(*args, **kwargs)
-            contexts = func(*args, **kwargs)
-            guardrail_name = getattr(self.feedback, "name", func.__name__)
-
-            def _evaluate_context(context) -> tuple:
-                """Evaluate feedback for one context; returns (result, passed)."""
-                result = self.feedback(
-                    bindings.arguments[self.keyword_for_prompt], context
+        def _score_result(result) -> tuple:
+            """Validate one feedback score and decide `passed`; returns (result, passed)."""
+            if not isinstance(result, float):
+                raise ValueError(
+                    "`context_filter` can only be used with feedback functions that return a float."
                 )
-                if not isinstance(result, float):
-                    raise ValueError(
-                        "`context_filter` can only be used with feedback functions that return a float."
-                    )
-                try:
-                    _validate_feedback_score(result)
-                except ValueError:
-                    logger.warning(
-                        "Excluding context with invalid guardrail score %r.",
-                        result,
-                    )
-                    return result, False
-                passed = (
-                    self.feedback.higher_is_better and result > self.threshold
-                ) or (
-                    not self.feedback.higher_is_better
-                    and result < self.threshold
+            try:
+                _validate_feedback_score(result)
+            except ValueError:
+                logger.warning(
+                    "Excluding context with invalid guardrail score %r.",
+                    result,
                 )
-                return result, passed
+                return result, False
+            passed = (
+                self.feedback.higher_is_better and result > self.threshold
+            ) or (
+                not self.feedback.higher_is_better and result < self.threshold
+            )
+            return result, passed
 
-            # Contexts are scored in parallel, but results are read back in
-            # input order so the kept contexts (and their GUARDRAIL spans)
-            # keep the retriever's ranking instead of judge completion order.
-            with threading_utils.ThreadPoolExecutor(
-                max_workers=max(1, len(contexts))
-            ) as ex:
-                futures = [
-                    ex.submit(_evaluate_context, context)
-                    for context in contexts
-                ]
+        if inspect.iscoroutinefunction(func):
+
+            async def wrapper(*args, **kwargs):
+                bindings = sig.bind(*args, **kwargs)
+                contexts = await func(*args, **kwargs)
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+                prompt_value = bindings.arguments[self.keyword_for_prompt]
+
+                # Score contexts in parallel without blocking the event loop:
+                # each synchronous judge call runs in a worker thread. Results
+                # are read back in input order so the kept contexts (and their
+                # GUARDRAIL spans) keep the retriever's ranking.
+                async def _evaluate_context(context):
+                    result = await asyncio.to_thread(
+                        self.feedback, prompt_value, context
+                    )
+                    return _score_result(result)
+
+                results = await asyncio.gather(*[
+                    _evaluate_context(context) for context in contexts
+                ])
+
                 filtered = []
-                for context, future in zip(contexts, futures):
-                    result, passed = future.result()
+                for context, (result, passed) in zip(contexts, results):
                     with _guardrail_span(
                         guardrail_name, self.threshold
                     ) as span:
@@ -162,6 +165,46 @@ class context_filter:
                     if passed:
                         filtered.append(context)
                 return filtered
+
+        else:
+
+            def wrapper(*args, **kwargs):
+                bindings = sig.bind(*args, **kwargs)
+                contexts = func(*args, **kwargs)
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+
+                def _evaluate_context(context) -> tuple:
+                    """Evaluate feedback for one context; returns (result, passed)."""
+                    result = self.feedback(
+                        bindings.arguments[self.keyword_for_prompt], context
+                    )
+                    return _score_result(result)
+
+                # Contexts are scored in parallel, but results are read back in
+                # input order so the kept contexts (and their GUARDRAIL spans)
+                # keep the retriever's ranking instead of judge completion order.
+                with threading_utils.ThreadPoolExecutor(
+                    max_workers=max(1, len(contexts))
+                ) as ex:
+                    futures = [
+                        ex.submit(_evaluate_context, context)
+                        for context in contexts
+                    ]
+                    filtered = []
+                    for context, future in zip(contexts, futures):
+                        result, passed = future.result()
+                        with _guardrail_span(
+                            guardrail_name, self.threshold
+                        ) as span:
+                            span.set_attribute(
+                                SpanAttributes.GUARDRAIL.SCORE, result
+                            )
+                            span.set_attribute(
+                                SpanAttributes.GUARDRAIL.PASSED, passed
+                            )
+                        if passed:
+                            filtered.append(context)
+                    return filtered
 
         # note: the following information is manually written to the wrapper because @functools.wraps(func) causes breaking of the method.
         wrapper.__name__ = func.__name__
@@ -242,31 +285,60 @@ class block_input:
                 "Specify `keyword_for_prompt` to avoid this warning."
             )
 
-        def wrapper(*args, **kwargs):
-            bindings = sig.bind(*args, **kwargs)
-            keyword_value = bindings.arguments[self.keyword_for_prompt]
-            guardrail_name = getattr(self.feedback, "name", func.__name__)
-
-            with _guardrail_span(guardrail_name, self.threshold) as span:
-                result = self.feedback(keyword_value)
-                if not isinstance(result, float):
-                    raise ValueError(
-                        "`block_input` can only be used with feedback functions that return a float."
-                    )
-                _validate_feedback_score(result)
-                blocked = (
-                    self.feedback.higher_is_better and result < self.threshold
-                ) or (
-                    not self.feedback.higher_is_better
-                    and result > self.threshold
+        def _score(keyword_value):
+            """Run the feedback on the input; returns (result, blocked)."""
+            result = self.feedback(keyword_value)
+            if not isinstance(result, float):
+                raise ValueError(
+                    "`block_input` can only be used with feedback functions that return a float."
                 )
-                span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
-                span.set_attribute(SpanAttributes.GUARDRAIL.PASSED, not blocked)
+            _validate_feedback_score(result)
+            blocked = (
+                self.feedback.higher_is_better and result < self.threshold
+            ) or (
+                not self.feedback.higher_is_better and result > self.threshold
+            )
+            return result, blocked
 
-            if blocked:
-                return self.return_value
+        if inspect.iscoroutinefunction(func):
 
-            return func(*args, **kwargs)
+            async def wrapper(*args, **kwargs):
+                bindings = sig.bind(*args, **kwargs)
+                keyword_value = bindings.arguments[self.keyword_for_prompt]
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+
+                with _guardrail_span(guardrail_name, self.threshold) as span:
+                    result, blocked = await asyncio.to_thread(
+                        _score, keyword_value
+                    )
+                    span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
+                    span.set_attribute(
+                        SpanAttributes.GUARDRAIL.PASSED, not blocked
+                    )
+
+                if blocked:
+                    return self.return_value
+
+                return await func(*args, **kwargs)
+
+        else:
+
+            def wrapper(*args, **kwargs):
+                bindings = sig.bind(*args, **kwargs)
+                keyword_value = bindings.arguments[self.keyword_for_prompt]
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+
+                with _guardrail_span(guardrail_name, self.threshold) as span:
+                    result, blocked = _score(keyword_value)
+                    span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
+                    span.set_attribute(
+                        SpanAttributes.GUARDRAIL.PASSED, not blocked
+                    )
+
+                if blocked:
+                    return self.return_value
+
+                return func(*args, **kwargs)
 
         # note: the following information is manually written to the wrapper because @functools.wraps(func) causes breaking of the method.
         wrapper.__name__ = func.__name__
@@ -329,33 +401,62 @@ class block_output:
     def __call__(self, func):
         sig = inspect.signature(func)
 
-        def wrapper(*args, **kwargs):
-            guardrail_name = getattr(self.feedback, "name", func.__name__)
-
-            # Run the decorated function first; the guardrail span wraps only
-            # the feedback evaluation so its duration reflects the check, not
-            # the application logic.
-            output = func(*args, **kwargs)
-            with _guardrail_span(guardrail_name, self.threshold) as span:
-                result = self.feedback(output)
-                if not isinstance(result, float):
-                    raise ValueError(
-                        "`block_output` can only be used with feedback functions that return a float."
-                    )
-                _validate_feedback_score(result)
-                blocked = (
-                    self.feedback.higher_is_better and result < self.threshold
-                ) or (
-                    not self.feedback.higher_is_better
-                    and result > self.threshold
+        def _score(output):
+            """Run the feedback on output; returns (result, blocked)."""
+            result = self.feedback(output)
+            if not isinstance(result, float):
+                raise ValueError(
+                    "`block_output` can only be used with feedback functions that return a float."
                 )
-                span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
-                span.set_attribute(SpanAttributes.GUARDRAIL.PASSED, not blocked)
+            _validate_feedback_score(result)
+            blocked = (
+                self.feedback.higher_is_better and result < self.threshold
+            ) or (
+                not self.feedback.higher_is_better and result > self.threshold
+            )
+            return result, blocked
 
-            if blocked:
-                return self.return_value
-            else:
+        if inspect.iscoroutinefunction(func):
+
+            async def wrapper(*args, **kwargs):
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+
+                # Run the decorated function first; the guardrail span wraps only
+                # the feedback evaluation so its duration reflects the check, not
+                # the application logic. The synchronous judge runs in a worker
+                # thread so a slow one does not block the event loop.
+                output = await func(*args, **kwargs)
+                with _guardrail_span(guardrail_name, self.threshold) as span:
+                    result, blocked = await asyncio.to_thread(_score, output)
+                    span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
+                    span.set_attribute(
+                        SpanAttributes.GUARDRAIL.PASSED, not blocked
+                    )
+
+                if blocked:
+                    return self.return_value
                 return output
+
+        else:
+
+            def wrapper(*args, **kwargs):
+                guardrail_name = getattr(self.feedback, "name", func.__name__)
+
+                # Run the decorated function first; the guardrail span wraps only
+                # the feedback evaluation so its duration reflects the check, not
+                # the application logic.
+                output = func(*args, **kwargs)
+                with _guardrail_span(guardrail_name, self.threshold) as span:
+                    result, blocked = _score(output)
+                    span.set_attribute(SpanAttributes.GUARDRAIL.SCORE, result)
+                    span.set_attribute(
+                        SpanAttributes.GUARDRAIL.PASSED, not blocked
+                    )
+
+                if blocked:
+                    return self.return_value
+                else:
+                    return output
 
         # note: the following information is manually written to the wrapper because @functools.wraps(func) causes breaking of the method.
         wrapper.__name__ = func.__name__
