@@ -304,7 +304,14 @@ class GroundTruthAgreement(
         self, prompt: str
     ) -> list[tuple[str, float]] | None:
         if self.ground_truth_imp is not None:
-            return self.ground_truth_imp(prompt)
+            chunks_and_scores = self.ground_truth_imp(prompt)
+            if not chunks_and_scores:
+                return None
+            # Same rules as for scores in a golden set.
+            return [
+                (chunk, _golden_chunk_score({"expected_score": score}))
+                for chunk, score in chunks_and_scores
+            ]
 
         golden_context_chunks = [
             (

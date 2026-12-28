@@ -208,6 +208,44 @@ class TestIRMetricGoldenChunkScoreKeys(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, f"`{key}`.*finite"):
                         a.ndcg_at_k("q", ["A"], k=1)
 
+    def test_callable_ground_truth_follows_the_same_rules(self):
+        def metrics(a):
+            chunks = ["B", "A"]
+            return [
+                a.ndcg_at_k("q", chunks, k=2),
+                a.precision_at_k("q", chunks, k=2),
+                a.recall_at_k("q", chunks, k=2),
+                a.mrr("q", chunks),
+                a.ir_hit_rate("q", ["B"], k=1),
+            ]
+
+        for score_a, score_b in ((2, -1), ("2", "0"), (2, None)):
+            with self.subTest(score_a=score_a, score_b=score_b):
+                from_callable = GroundTruthAgreement(
+                    lambda _: [("A", score_a), ("B", score_b)],
+                    provider=DummyProvider(),
+                )
+                from_list = _agreement([
+                    {"text": "A", "expected_score": score_a},
+                    {"text": "B", "expected_score": score_b},
+                ])
+                self.assertEqual(metrics(from_callable), metrics(from_list))
+
+        infinite = GroundTruthAgreement(
+            lambda _: [("A", float("inf")), ("B", 1)],
+            provider=DummyProvider(),
+        )
+        with self.assertRaisesRegex(ValueError, "finite"):
+            infinite.ndcg_at_k("q", ["A"], k=1)
+
+    def test_callable_ground_truth_without_chunks_is_undefined(self):
+        for nothing in (None, []):
+            with self.subTest(nothing=nothing):
+                a = GroundTruthAgreement(
+                    lambda _: nothing, provider=DummyProvider()
+                )
+                self.assertTrue(math.isnan(a.ndcg_at_k("q", ["A"], k=1)))
+
     @pytest.mark.optional
     def test_graded_qrels_from_beir_loader(self):
         from trulens.benchmark.benchmark_frameworks.dataset import beir_loader
