@@ -838,8 +838,8 @@ def with_context(context_vars: Optional[ContextVarsOrValues] = None):
             variables to set to their current value.
     """
 
+    tokens = set_context_vars_or_values(context_vars)
     try:
-        tokens = set_context_vars_or_values(context_vars)
         yield
 
     finally:
@@ -861,8 +861,8 @@ async def awith_context(context_vars: Optional[ContextVarsOrValues] = None):
             variables to set to their current value.
     """
 
+    tokens = set_context_vars_or_values(context_vars)
     try:
-        tokens = set_context_vars_or_values(context_vars)
         yield
 
     finally:
