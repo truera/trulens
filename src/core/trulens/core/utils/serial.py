@@ -1295,7 +1295,7 @@ def all_objects(obj: Any, query: Lens = None) -> Iterable[Tuple[Lens, Any]]:
 def leafs(obj: Any) -> Iterable[Tuple[str, Any]]:
     for q in leaf_queries(obj):
         path_str = str(q)
-        val = q(obj)
+        val = q.get_sole_item(obj)
         yield (path_str, val)
 
 
