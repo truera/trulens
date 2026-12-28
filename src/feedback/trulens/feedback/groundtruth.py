@@ -54,6 +54,34 @@ def _dcg(scores: list[float]) -> float:
     return sum(score / np.log2(i + 2) for i, score in enumerate(scores))
 
 
+def _golden_chunk_score(chunk: dict) -> float:
+    """Relevance score a golden chunk is annotated with, or 1 if it has none.
+
+    `expected_score` is the documented key and the one `TruBEIRDataLoader`
+    writes. `expect_score` is read first because it used to be the only key
+    read here. None, NaN (also the text "nan") and "" mean no annotation. A
+    score below 0 counts as 0, as in trec_eval.
+    """
+    for key in ("expect_score", "expected_score"):
+        score = chunk.get(key)
+        if pd.isna(score) or score == "":
+            continue
+        try:
+            value = float(score)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"`{key}` of a golden chunk must be a number; got {score!r}."
+            ) from e
+        if np.isnan(value):
+            continue
+        if np.isinf(value):
+            raise ValueError(
+                f"`{key}` of a golden chunk must be finite; got {score!r}."
+            )
+        return max(value, 0.0)
+    return 1.0
+
+
 def _relevant_golden_chunks(
     golden_chunks_and_scores: list[tuple[str, float]],
 ) -> set[str]:
@@ -276,12 +304,19 @@ class GroundTruthAgreement(
         self, prompt: str
     ) -> list[tuple[str, float]] | None:
         if self.ground_truth_imp is not None:
-            return self.ground_truth_imp(prompt)
+            chunks_and_scores = self.ground_truth_imp(prompt)
+            if not chunks_and_scores:
+                return None
+            # Same rules as for scores in a golden set.
+            return [
+                (chunk, _golden_chunk_score({"expected_score": score}))
+                for chunk, score in chunks_and_scores
+            ]
 
         golden_context_chunks = [
             (
                 chunk["text"],
-                chunk.get("expect_score", 1),
+                _golden_chunk_score(chunk),
             )
             for qr in self.ground_truth
             for chunk in qr["expected_chunks"]
