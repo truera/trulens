@@ -565,7 +565,7 @@ class Method(FunctionOrMethod):
             obj = meth.__self__
 
         if cls is None:
-            if isinstance(cls, type):
+            if isinstance(obj, type):
                 # classmethod, self is a type
                 cls = obj
             else:
