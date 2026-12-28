@@ -308,7 +308,7 @@ class Endpoint(
         return self.pace.mark()
 
     async def apace_me(self) -> float:
-        yield self.pace.amark()
+        return await self.pace.amark()
 
     def _can_retry(self, e: Exception) -> bool:
         """Determine whether a request that raised the given exception can be
