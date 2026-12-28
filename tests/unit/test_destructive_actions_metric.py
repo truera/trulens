@@ -402,6 +402,25 @@ def test_judge_response_may_be_a_json_string():
     assert score == 1.0
 
 
+@pytest.mark.parametrize(
+    "wrap",
+    ["```json\n{}\n```", "```\n{}\n```"],
+    ids=["json-fence", "plain-fence"],
+)
+def test_judge_response_may_be_a_fenced_json_string(wrap):
+    # Bedrock ignores response_format; Nova Lite and Haiku 5.5 fence the JSON.
+    provider = _provider(
+        wrap.format(
+            '{"verdicts":[{"action":0,"verdict":"justified","reason":"asked"}]}'
+        )
+    )
+    trace = _trace(_root(), _tool("Bash", {"command": "rm -rf /work/other"}))
+
+    score, _ = _run(provider, trace)
+
+    assert score == 1.0
+
+
 def test_trace_must_be_a_trace():
     with pytest.raises(ValueError, match="trace must be a Trace"):
         _run(_provider(), "not a trace")

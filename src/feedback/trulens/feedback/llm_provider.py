@@ -4824,7 +4824,7 @@ class LLMProvider(core_provider.Provider):
         elif isinstance(response, dict):
             parsed = response_model.model_validate(response)
         elif isinstance(response, str):
-            parsed = response_model.model_validate_json(response)
+            parsed = response_model.model_validate(_load_json_reply(response))
         else:
             raise ValueError("Expected structured verdicts from the judge.")
 
