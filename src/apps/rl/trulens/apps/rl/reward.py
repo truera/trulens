@@ -98,7 +98,15 @@ class RewardFunction:
         """Inspect feedback_fn signature once to set dispatch mode for fast, debuggable execution."""
         try:
             sig = inspect.signature(self.feedback_fn)
-            params = list(sig.parameters.keys())
+            params = [
+                name
+                for name, p in sig.parameters.items()
+                if p.kind
+                not in (
+                    inspect.Parameter.VAR_POSITIONAL,
+                    inspect.Parameter.VAR_KEYWORD,
+                )
+            ]
             has_var_kwargs = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD
                 for p in sig.parameters.values()
@@ -110,12 +118,16 @@ class RewardFunction:
                 self._call_mode = "prompt_completion"
             elif "input" in params and "output" in params:
                 self._call_mode = "input_output"
+            elif params == ["prompt"]:
+                self._call_mode = "prompt_only"
             elif "text" in params:
                 self._call_mode = "text"
+            elif len(params) == 1:
+                # A single-argument metric scores the completion, e.g.
+                # SchemaValidator.validate_json(output).
+                self._call_mode = "positional_1"
             elif has_var_kwargs or len(params) >= 2:
                 self._call_mode = "prompt_response"
-            elif len(params) == 1:
-                self._call_mode = "positional_1"
             else:
                 self._call_mode = "positional_2"
         except (ValueError, TypeError):
@@ -189,8 +201,10 @@ class RewardFunction:
             raw_result = self.feedback_fn(
                 text=f"{prompt}\n{completion}", **kwargs
             )
-        elif self._call_mode == "positional_1":
+        elif self._call_mode == "prompt_only":
             raw_result = self.feedback_fn(prompt, **kwargs)
+        elif self._call_mode == "positional_1":
+            raw_result = self.feedback_fn(completion, **kwargs)
         else:
             raw_result = self.feedback_fn(prompt, completion, **kwargs)
 
