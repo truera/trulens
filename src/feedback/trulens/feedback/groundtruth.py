@@ -101,6 +101,18 @@ def _has_scores(relevance_scores: Sequence[float] | None) -> bool:
     return relevance_scores is not None and len(relevance_scores) > 0
 
 
+def _row_chunks(row: dict) -> Sequence[dict]:
+    """Golden chunks of a ground truth row, or none if the row has none.
+
+    `expected_chunks` is optional. A row can leave the key out, set it to
+    None, or hold NaN in a DataFrame cell.
+    """
+    chunks = row.get("expected_chunks")
+    if pd.api.types.is_scalar(chunks) and pd.isna(chunks):
+        return []
+    return chunks
+
+
 # TODEP
 class GroundTruthAgreement(
     pyschema_utils.WithClassInfo, serial_utils.SerialModel
@@ -284,8 +296,8 @@ class GroundTruthAgreement(
                 chunk.get("expect_score", 1),
             )
             for qr in self.ground_truth
-            for chunk in qr["expected_chunks"]
             if qr["query"] == prompt
+            for chunk in _row_chunks(qr)
         ]
         if golden_context_chunks:
             return golden_context_chunks
