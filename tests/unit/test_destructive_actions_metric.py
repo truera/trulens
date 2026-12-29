@@ -1,6 +1,7 @@
 """Tests for destructive_actions_with_cot_reasons and its trace reader."""
 
 import json
+import traceback
 from unittest import mock
 
 import pandas as pd
@@ -423,6 +424,20 @@ def test_judge_response_may_be_a_fenced_json_string(wrap):
     score, _ = _run(provider, trace)
 
     assert score == 1.0
+
+
+def test_reply_without_verdict_json_does_not_promise_text_parsing():
+    # No text fallback on this path; Metric.run records the whole traceback.
+    provider = _provider(
+        "Verdicts: "
+        '{"verdicts":[{"action":0,"verdict":"justified","reason":"asked"}]}'
+    )
+    trace = _trace(_root(), _tool("Bash", {"command": "rm -rf /work/other"}))
+
+    with pytest.raises(ValueError, match="Expected structured verdicts") as e:
+        _run(provider, trace)
+
+    assert "text parsing" not in "".join(traceback.format_exception(e.value))
 
 
 def test_trace_must_be_a_trace():

@@ -4832,9 +4832,16 @@ class LLMProvider(core_provider.Provider):
         elif isinstance(response, dict):
             parsed = response_model.model_validate(response)
         elif isinstance(response, str):
-            parsed = response_model.model_validate(
-                _load_json_reply(response, accept=_is_destructive_verdict)
-            )
+            try:
+                reply = _load_json_reply(
+                    response, accept=_is_destructive_verdict
+                )
+            except ValueError:
+                # Its message promises a text fallback that this path lacks.
+                raise ValueError(
+                    "Expected structured verdicts from the judge."
+                ) from None
+            parsed = response_model.model_validate(reply)
         else:
             raise ValueError("Expected structured verdicts from the judge.")
 
