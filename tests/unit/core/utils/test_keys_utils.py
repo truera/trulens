@@ -23,6 +23,21 @@ from trulens.core.utils import keys as key_utils
         "SLACK_TOKEN",
         "slack_token",
         "slack_signing_secret",
+        "client_secret",
+        "CLIENT_SECRET",
+        "secret_key",
+        "aws_secret_access_key",
+        "AWS_SECRET_ACCESS_KEY",
+        "access_token",
+        "refresh_token",
+        "auth_token",
+        "session_token",
+        "id_token",
+        "oauth_access_token",
+        "private_key",
+        "ssh_private_key",
+        "authorization",
+        "Authorization",
     ],
 )
 def test_should_redact_key(key: str):
@@ -30,7 +45,18 @@ def test_should_redact_key(key: str):
 
 
 @pytest.mark.parametrize(
-    "key", ["user", "account", "max_tokens", "token", "kaggle_user", None]
+    "key",
+    [
+        "user",
+        "account",
+        "max_tokens",
+        "token",
+        "token_count",
+        "kaggle_user",
+        "secretary",
+        "public_key",
+        None,
+    ],
 )
 def test_should_not_redact_key(key):
     assert not key_utils.should_redact_key(key)
@@ -50,3 +76,20 @@ def test_jsonify_redacts_lowercase_password():
         "user": "my_user",
         "password": key_utils.REDACTED_VALUE,
     }
+
+
+def test_jsonify_redacts_secret_and_token_keys():
+    config = {
+        "aws_access_key_id": "AKIAEXAMPLE",
+        "aws_secret_access_key": "hunter2",
+        "client_secret": "hunter2",
+        "access_token": "hunter2",
+        "region": "us-east-1",
+    }
+
+    redacted = json_utils.jsonify(config, redact_keys=True)
+
+    assert redacted["aws_secret_access_key"] == key_utils.REDACTED_VALUE
+    assert redacted["client_secret"] == key_utils.REDACTED_VALUE
+    assert redacted["access_token"] == key_utils.REDACTED_VALUE
+    assert redacted["region"] == "us-east-1"

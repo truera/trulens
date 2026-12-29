@@ -129,6 +129,15 @@ RE_KEY_TO_REDACT: re.Pattern = re.compile(
         # Covers slack-related keys.
         r".*password.*",
         # Cover user credentials for i.e. Snowflake connection session.
+        r"(.*_)?secret(_.*)?",
+        # Covers client_secret, secret_key and aws_secret_access_key.
+        # The underscores keep it from matching e.g. "secretary".
+        r"(.*_)?(access|refresh|auth|session|id)_token",
+        # Covers OAuth-style access_token / refresh_token / auth_token
+        # fields, without matching bare "token" or counts such as
+        # "max_tokens" and "token_count".
+        r"(.*_)?private_key",
+        r"authorization",
     ]),
     re.IGNORECASE,
 )
