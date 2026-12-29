@@ -101,6 +101,39 @@ class TestRewardFunction:
         )
         assert adapter.evaluate_sample("hello", "world") == pytest.approx(0.8)
 
+    def test_single_arg_feedback_scores_completion(self):
+        """A one-argument metric (e.g. validate_json(output)) sees the completion."""
+
+        def validate_output(output: str):
+            return (1.0 if output == "good" else 0.0, {})
+
+        adapter = RewardFunction(validate_output, transform="identity")
+        rewards = adapter(
+            prompts=["same prompt", "same prompt"],
+            completions=["good", "bad"],
+        )
+        assert rewards == [pytest.approx(1.0), pytest.approx(0.0)]
+
+    def test_single_arg_feedback_with_kwargs_scores_completion(self):
+        def validate_output(output: str, **kwargs) -> float:
+            return 1.0 if output == "good" else 0.0
+
+        adapter = RewardFunction(validate_output, transform="identity")
+        assert adapter.evaluate_sample("prompt", "good") == pytest.approx(1.0)
+        assert adapter.evaluate_sample("prompt", "bad") == pytest.approx(0.0)
+
+    def test_prompt_only_feedback_scores_prompt(self):
+        def prompt_feedback(prompt: str) -> float:
+            return 1.0 if "France" in prompt else 0.0
+
+        adapter = RewardFunction(prompt_feedback, transform="identity")
+        assert adapter.evaluate_sample(
+            "Capital of France?", "anything"
+        ) == pytest.approx(1.0)
+        assert adapter.evaluate_sample(
+            "Capital of Italy?", "France"
+        ) == pytest.approx(0.0)
+
     def test_internal_typeerror_propagates(self):
         """Test that internal TypeErrors inside feedback_fn logic are not swallowed."""
 
