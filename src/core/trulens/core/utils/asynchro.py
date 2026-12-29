@@ -116,11 +116,28 @@ def sync(func: CallableMaybeAwaitable[A, T], *args, **kwargs) -> T:
             loop.close()
             return ret
 
+        # If have nest_asyncio, can run in current thread. Track whether
+        # the awaitable actually started: without nest_asyncio,
+        # run_until_complete raises "This event loop is already running"
+        # before running anything, and the awaitable can still be run in
+        # a new thread below. With nest_asyncio the awaitable does run,
+        # so an exception it raises is the real result and must propagate
+        # instead of being masked by re-running the spent awaitable in a
+        # new thread ("cannot reuse already awaited coroutine").
+        started = False
+
+        async def run_awaitable():
+            nonlocal started
+            started = True
+            return await awaitable
+
+        wrapper = run_awaitable()
         try:
-            # If have nest_asyncio, can run in current thread.
-            return loop.run_until_complete(awaitable)
+            return loop.run_until_complete(wrapper)
         except Exception:
-            pass
+            if started:
+                raise
+            wrapper.close()
 
         # Otherwise we cannot run a new loop in this thread so we create a
         # new thread to run the awaitable until completion.
