@@ -3,6 +3,7 @@ from collections import deque
 from datetime import datetime
 from datetime import timedelta
 import logging
+import math
 from threading import Lock
 import time
 from typing import ClassVar, Deque, Optional
@@ -95,6 +96,22 @@ class Pace(BaseModel):
         else:
             assert rpm is None, (
                 "Only one of `marks_per_second` or `rpm` can be given."
+            )
+
+        # A non-positive or non-finite rate/period cannot be paced to.
+        # Reject it here, where the bad value is visible, instead of
+        # letting max_marks go negative (mark() then dies with
+        # "IndexError: deque index out of range" on first use) or
+        # int(inf) raise OverflowError.
+        if not math.isfinite(seconds_per_period) or seconds_per_period <= 0:
+            raise ValueError(
+                "seconds_per_period must be positive and finite, got "
+                f"{seconds_per_period}."
+            )
+        if not math.isfinite(marks_per_second) or marks_per_second <= 0:
+            raise ValueError(
+                "marks_per_second (or rpm) must be positive and finite, "
+                f"got {marks_per_second}."
             )
 
         max_marks = int(seconds_per_period * marks_per_second)
