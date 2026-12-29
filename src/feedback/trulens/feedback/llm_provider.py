@@ -130,6 +130,14 @@ def _is_role_verdict(value: Any) -> bool:
     return True
 
 
+def _is_destructive_verdict(value: Any) -> bool:
+    try:
+        feedback_output_schemas.DestructiveActionsResponse.model_validate(value)
+    except ValueError:  # includes pydantic.ValidationError
+        return False
+    return True
+
+
 # `generate_score` and `generate_score_and_reasons` raise `ParseError` when they
 # cannot read a score out of the judge's reply. Feedback methods that aggregate
 # several judge calls (groundedness) catch it per statement and record this
@@ -4824,7 +4832,9 @@ class LLMProvider(core_provider.Provider):
         elif isinstance(response, dict):
             parsed = response_model.model_validate(response)
         elif isinstance(response, str):
-            parsed = response_model.model_validate(_load_json_reply(response))
+            parsed = response_model.model_validate(
+                _load_json_reply(response, accept=_is_destructive_verdict)
+            )
         else:
             raise ValueError("Expected structured verdicts from the judge.")
 

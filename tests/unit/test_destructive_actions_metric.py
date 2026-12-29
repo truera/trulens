@@ -404,8 +404,12 @@ def test_judge_response_may_be_a_json_string():
 
 @pytest.mark.parametrize(
     "wrap",
-    ["```json\n{}\n```", "```\n{}\n```"],
-    ids=["json-fence", "plain-fence"],
+    [
+        "```json\n{}\n```",
+        "```\n{}\n```",
+        '```json\n{}\n```\nFor example:\n```json\n{{"note": "example"}}\n```',
+    ],
+    ids=["json-fence", "plain-fence", "later-non-verdict-fence"],
 )
 def test_judge_response_may_be_a_fenced_json_string(wrap):
     # Bedrock ignores response_format; Nova Lite and Haiku 5.5 fence the JSON.
