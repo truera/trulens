@@ -23,6 +23,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -51,11 +52,36 @@ from trulens.core.utils import python as python_utils
 from trulens.core.utils import serial as serial_utils
 from trulens.core.utils import text as text_utils
 from trulens.experimental.otel_tracing.core.span import Attributes
+from trulens.otel.semconv import constants as semconv_constants
 from trulens.otel.semconv.trace import SpanAttributes
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+_OTEL_TRACKED_METHOD_WRAPPER = "_self_trulens_tracked_method_wrapper"
+"""Attribute holding the `_TrackedWrapperMark` of the OTEL wrappers made by
+`Instrument.tracked_method_wrapper`.
+
+`wrapt` keeps `_self_` attributes on the wrapper itself, so unlike
+`TRULENS_INSTRUMENT_WRAPPER_FLAG`, which lands in the `__dict__` shared with
+the wrapped function, this mark does not leak onto the plain function inside.
+It is still visible through any `wrapt` wrapper stacked on top, including the
+bound wrapper that looking the method up on a subclass returns."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _TrackedWrapperMark:
+    """What the OTEL wrappers stacked on a class method were asked for."""
+
+    requests: FrozenSet[Tuple[str, bool]]
+    """Span type and whether attributes were given, for every request that
+    added one of the wrappers made by `Instrument.tracked_method_wrapper`."""
+
+    foreign: bool
+    """Whether there is a TruLens wrapper underneath that was not made by
+    `Instrument.tracked_method_wrapper`, such as a class level one."""
+
 
 do_not_track = ContextVar("do_not_track", default=False)
 
@@ -432,6 +458,22 @@ def class_filter_matches(f: ClassFilter, obj: Union[Type, object]) -> bool:
     raise ValueError(f"Invalid filter {f}. Type, or a Tuple of Types expected.")
 
 
+def _child_path(
+    path: Union[serial_utils.Lens, str], key: Union[str, int]
+) -> Union[serial_utils.Lens, str]:
+    """Extend a component path by one attribute, item, or index.
+
+    Legacy (non-OTEL) recording stores component locations as `Lens` paths.
+    Under OTEL the path is only a label for debug logging, so a string is
+    used there to keep the OTEL path free of `Lens`.
+    """
+    if isinstance(path, str):
+        if isinstance(key, int):
+            return f"{path}[{key}]"
+        return f"{path}.{key}"
+    return path[key]
+
+
 class Instrument:
     """Instrumentation tools."""
 
@@ -705,7 +747,7 @@ class Instrument:
 
     def tracked_method_wrapper(
         self,
-        query: serial_utils.Lens,
+        query: Union[serial_utils.Lens, str],
         func: Callable,
         method_name: str,
         cls: type,
@@ -726,14 +768,77 @@ class Instrument:
 
             if span_type is None:
                 span_type = SpanAttributes.SpanType.UNKNOWN
+            has_attributes = bool(attributes)
+            request = (span_type, has_attributes)
+
+            of_cls_method = getattr(cls, method_name)
+            mark = getattr(of_cls_method, _OTEL_TRACKED_METHOD_WRAPPER, None)
+            if not isinstance(mark, _TrackedWrapperMark):
+                mark = None
+
+            if mark is not None and (
+                request in mark.requests
+                or (not has_attributes and (span_type, True) in mark.requests)
+            ):
+                # Spans find their record through the OTEL context, so one
+                # wrapper serves every app. A request that already added a
+                # wrapper, for an earlier app or another component of the
+                # same class, would only emit the same span again.
+                logger.debug(
+                    "%s: %s.%s is already instrumented for %s",
+                    query,
+                    python_utils.class_name(cls),
+                    method_name,
+                    span_type,
+                )
+                try:
+                    # The caller sets the result back on `cls`, so return
+                    # the attribute as stored, not a bound wrapper.
+                    return inspect.getattr_static(cls, method_name)
+                except AttributeError:
+                    return of_cls_method
+
+            if mark is not None:
+                foreign = mark.foreign
+            else:
+                # Only look at objects that wrap something: the flag of any
+                # wrapper is also visible on the plain function inside it.
+                foreign = False
+                inner = of_cls_method
+                while hasattr(inner, "__wrapped__"):
+                    if hasattr(
+                        inner, semconv_constants.TRULENS_INSTRUMENT_WRAPPER_FLAG
+                    ):
+                        foreign = True
+                        break
+                    inner = inner.__wrapped__
+
+            if not foreign and span_type != SpanAttributes.SpanType.UNKNOWN:
+                # Nothing in the way but wrappers made here, none of them for
+                # this span type, or a flag that only leaked onto the plain
+                # function from a wrapper on another class. Neither must hide
+                # a specific span type.
+                must_be_first_wrapper = False
+
             wrapper = instrument(
                 span_type=span_type,
                 attributes=attributes,
                 must_be_first_wrapper=must_be_first_wrapper,
             )
             # return wrapper(func)?
-            of_cls_method = getattr(cls, method_name)
-            return wrapper(of_cls_method)
+            wrapped = wrapper(of_cls_method)
+            if wrapped is not of_cls_method:
+                setattr(
+                    wrapped,
+                    _OTEL_TRACKED_METHOD_WRAPPER,
+                    _TrackedWrapperMark(
+                        requests=(
+                            mark.requests if mark else frozenset()
+                        ).union([request]),
+                        foreign=foreign,
+                    ),
+                )
+            return wrapped
 
         if python_utils.safe_hasattr(func, "__func__"):
             raise ValueError("Function expected but method received.")
@@ -1194,7 +1299,10 @@ class Instrument:
         return tru_wrapper
 
     def instrument_method(
-        self, method_name: str, obj: Any, query: serial_utils.Lens
+        self,
+        method_name: str,
+        obj: Any,
+        query: Union[serial_utils.Lens, str],
     ):
         """Instrument a method."""
 
@@ -1267,7 +1375,10 @@ class Instrument:
         cls.__new__ = wrapped_new
 
     def instrument_object(
-        self, obj, query: serial_utils.Lens, done: Optional[Set[int]] = None
+        self,
+        obj,
+        query: Union[serial_utils.Lens, str],
+        done: Optional[Set[int]] = None,
     ):
         """Instrument the given object `obj` and its components."""
 
@@ -1307,7 +1418,7 @@ class Instrument:
                 if any(
                     isinstance(attr_value, cls) for cls in self.include_classes
                 ):
-                    inner_query = query[attr_name]
+                    inner_query = _child_path(query, attr_name)
                     self.instrument_object(attr_value, inner_query, done)
 
         for base in mro:
@@ -1446,13 +1557,17 @@ class Instrument:
                     pass
 
                 elif self.to_instrument_module(type(v).__module__):
-                    self.instrument_object(obj=v, query=query[k], done=done)
+                    self.instrument_object(
+                        obj=v, query=_child_path(query, k), done=done
+                    )
 
                 elif isinstance(v, Sequence):
                     for i, sv in enumerate(v):
                         if self.to_instrument_class(type(sv)):
                             self.instrument_object(
-                                obj=sv, query=query[k][i], done=done
+                                obj=sv,
+                                query=_child_path(_child_path(query, k), i),
+                                done=done,
                             )
 
                 elif isinstance(v, Dict):
@@ -1460,7 +1575,7 @@ class Instrument:
                         # Skip keys that aren't valid for Lens (like TypedDict metaclasses)
                         if not isinstance(k2, (str, int)):
                             continue
-                        subquery = query[k][k2]
+                        subquery = _child_path(_child_path(query, k), k2)
                         if self.to_instrument_class(type(sv)):
                             self.instrument_object(
                                 obj=sv, query=subquery, done=done

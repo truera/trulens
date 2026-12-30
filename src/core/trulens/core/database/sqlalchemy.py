@@ -50,10 +50,13 @@ from trulens.core.schema import prompt as prompt_schema
 from trulens.core.schema import record as record_schema
 from trulens.core.schema import types as types_schema
 from trulens.core.schema.event import Event
+from trulens.core.utils import constants as constants_utils
 from trulens.core.utils import pyschema as pyschema_utils
 from trulens.core.utils import python as python_utils
 from trulens.core.utils import serial as serial_utils
 from trulens.core.utils import text as text_utils
+from trulens.otel.semconv.trace import ErrorAttributes
+from trulens.otel.semconv.trace import GenAIAttributes
 from trulens.otel.semconv.trace import ResourceAttributes
 from trulens.otel.semconv.trace import SpanAttributes
 
@@ -786,7 +789,7 @@ class SQLAlchemyDB(core_db.DB):
 
         if status:
             if isinstance(status, feedback_schema.FeedbackResultStatus):
-                status = [status.value]
+                status = [status]
             q = q.filter(
                 self.orm.FeedbackResult.status.in_([s.value for s in status])
             )
@@ -870,6 +873,45 @@ class SQLAlchemyDB(core_db.DB):
             results = (row[0] for row in session.execute(q))
 
             return _extract_feedback_results(results)
+
+    @staticmethod
+    def _avg_score_excluding_sentinel(score_col: sa.Column) -> sa.Column:
+        """Average *score_col*, ignoring rows holding the unparsable sentinel.
+
+        A judge that returns nothing parseable stores
+        [UNPARSABLE_SCORE][trulens.core.utils.constants.UNPARSABLE_SCORE]
+        (-1.0) as its result. Averaging that in disguises a judge failure as a
+        mediocre metric: three stored scores of `1.0, 1.0, -1.0` reported
+        `0.33` instead of `1.0`. `BatchEvaluator._aggregate_scores` filters the
+        same sentinel out before aggregating; the leaderboard aggregates need
+        the same treatment so both surfaces agree.
+
+        The value comes from `trulens.core.utils.constants` rather than from
+        `trulens.feedback.llm_provider` because `trulens.feedback` is optional
+        and `trulens.core` installs without it.
+
+        Only the sentinel is filtered. A genuine negative score, such as `-0.5`
+        for a penalty metric, is still averaged in.
+
+        If every score for a metric is a sentinel then no parsable score is
+        left to average, and the sentinel itself is reported rather than NULL,
+        so the failure stays visible in the leaderboard instead of leaving the
+        column blank.
+
+        Args:
+            score_col: The score column to average.
+
+        Returns:
+            A SQLAlchemy column expression yielding the average of the parsable
+            scores, or the sentinel when there are none.
+        """
+        unparsable = constants_utils.UNPARSABLE_SCORE
+        # AVG ignores NULLs, so mapping the sentinel to NULL excludes just
+        # those rows while leaving every other score to be averaged.
+        parsable = sa.case((score_col != unparsable, score_col))
+        return sa.func.coalesce(
+            sa.func.avg(parsable), sa.literal(unparsable, sa.Float)
+        )
 
     def _json_extract_otel(self, column: str, path: str) -> sa.Column:
         """Helper function to extract JSON values from a JSON column in the Event table.
@@ -1110,7 +1152,9 @@ class SQLAlchemyDB(core_db.DB):
                     offset=offset,
                     limit=limit,
                 )
-                record_ids_sql = sa.select(record_id_subquery.c.record_id)
+                record_ids_sql = sa.select(
+                    record_id_subquery.subquery().c.record_id
+                )
             else:
                 record_ids_sql = record_ids[
                     offset or 0 : (offset or 0) + limit
@@ -1141,15 +1185,11 @@ class SQLAlchemyDB(core_db.DB):
 
     def _build_otel_conditions(
         self,
-        span_type: str,
+        span_type: Optional[str],
         app_name: Optional[types_schema.AppName] = None,
         app_versions: Optional[List[types_schema.AppVersion]] = None,
     ) -> list:
         conditions = [
-            self._json_extract_otel(
-                "record_attributes", SpanAttributes.SPAN_TYPE
-            )
-            == span_type,
             self._json_extract_otel(
                 "record_attributes", SpanAttributes.RECORD_ID
             ).isnot(None),
@@ -1158,6 +1198,13 @@ class SQLAlchemyDB(core_db.DB):
             )
             != "",
         ]
+        if span_type is not None:
+            conditions.append(
+                self._json_extract_otel(
+                    "record_attributes", SpanAttributes.SPAN_TYPE
+                )
+                == span_type
+            )
         if app_name:
             conditions.append(
                 self._json_extract_otel(
@@ -1171,6 +1218,36 @@ class SQLAlchemyDB(core_db.DB):
                     "resource_attributes", ResourceAttributes.APP_VERSION
                 ).in_(app_versions)
             )
+        return conditions
+
+    def _build_otel_app_cost_conditions(
+        self,
+        app_name: Optional[types_schema.AppName] = None,
+        app_versions: Optional[List[types_schema.AppVersion]] = None,
+    ) -> list:
+        """Conditions selecting the spans whose cost counts as app cost.
+
+        Providers and client hooks write cost on child spans (GENERATION,
+        AGENT, ...), not on the RECORD_ROOT. Like the records view, a record's
+        cost is the sum over all of its spans except evaluation spans, whose
+        cost is reported separately as eval cost.
+        """
+        span_type_col = self._json_extract_otel(
+            "record_attributes", SpanAttributes.SPAN_TYPE
+        )
+        conditions = self._build_otel_conditions(
+            None, app_name=app_name, app_versions=app_versions
+        )
+        conditions.append(
+            sa.or_(
+                span_type_col.is_(None),
+                span_type_col.notin_([
+                    SpanAttributes.SpanType.EVAL.value,
+                    SpanAttributes.SpanType.EVAL_ROOT.value,
+                    SpanAttributes.SpanType.EVAL_DECISION.value,
+                ]),
+            )
+        )
         return conditions
 
     def _get_leaderboard_aggregates_otel(
@@ -1206,7 +1283,9 @@ class SQLAlchemyDB(core_db.DB):
             app_versions=app_versions,
         )
         latency_expr = self._latency_expr()
-        recent_cutoff = datetime.utcnow() - timedelta(days=7)
+        recent_cutoff = datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ) - timedelta(days=7)
 
         base_stmt = (
             sa
@@ -1225,6 +1304,31 @@ class SQLAlchemyDB(core_db.DB):
                     "Latest Record Timestamp"
                 ),
                 latency_expr.label("Average Latency (s)"),
+            )
+            .where(sa.and_(*record_root_conditions))
+            .group_by(
+                sa.text("app_name"),
+                sa.text("app_version"),
+                sa.text("app_id"),
+            )
+        )
+
+        # Cost lives on child spans, so it is summed over every non-eval span
+        # of each record rather than over the RECORD_ROOT spans above. A
+        # missing currency counts as USD, as in the records view.
+        cost_conditions = self._build_otel_app_cost_conditions(
+            app_name=app_name,
+            app_versions=app_versions,
+        )
+        cost_expr = sa.cast(
+            sa.func.coalesce(cost_col, sa.literal("0")), sa.Float
+        )
+        cost_stmt = (
+            sa
+            .select(
+                app_name_col,
+                app_version_col,
+                app_id_col,
                 # Sum cost per currency rather than summing every record's cost
                 # into one number and labelling it with whichever currency
                 # sorts last. Mixing currencies in a single total is wrong and
@@ -1232,8 +1336,9 @@ class SQLAlchemyDB(core_db.DB):
                 sa.func.sum(
                     sa.case(
                         (
-                            currency_col == sa.literal("USD"),
-                            sa.cast(cost_col, sa.Float),
+                            sa.func.coalesce(currency_col, sa.literal("USD"))
+                            == sa.literal("USD"),
+                            cost_expr,
                         ),
                         else_=0.0,
                     )
@@ -1242,7 +1347,7 @@ class SQLAlchemyDB(core_db.DB):
                     sa.case(
                         (
                             currency_col == sa.literal("Snowflake credits"),
-                            sa.cast(cost_col, sa.Float),
+                            cost_expr,
                         ),
                         else_=0.0,
                     )
@@ -1254,7 +1359,7 @@ class SQLAlchemyDB(core_db.DB):
                     )
                 ).label("Total Tokens"),
             )
-            .where(sa.and_(*record_root_conditions))
+            .where(sa.and_(*cost_conditions))
             .group_by(
                 sa.text("app_name"),
                 sa.text("app_version"),
@@ -1287,7 +1392,9 @@ class SQLAlchemyDB(core_db.DB):
                     "resource_attributes", ResourceAttributes.APP_ID
                 ).label("app_id"),
                 metric_name_col,
-                sa.func.avg(sa.cast(score_col, sa.Float)).label("avg_score"),
+                self._avg_score_excluding_sentinel(
+                    sa.cast(score_col, sa.Float)
+                ).label("avg_score"),
             )
             .where(sa.and_(*eval_conditions))
             .group_by(
@@ -1326,10 +1433,57 @@ class SQLAlchemyDB(core_db.DB):
             .order_by(self.orm.Event.start_timestamp, self.orm.Event.event_id)
         )
 
+        tool_conditions = self._build_otel_conditions(
+            None, app_name=app_name, app_versions=app_versions
+        )
+        tool_conditions.append(
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.SPAN_TYPE
+            ).in_([
+                SpanAttributes.SpanType.TOOL.value,
+                SpanAttributes.SpanType.MCP.value,
+            ])
+        )
+        tool_stmt = sa.select(
+            app_name_col,
+            app_version_col,
+            app_id_col,
+            record_id_col.label("record_id"),
+            self.orm.Event.start_timestamp,
+            self.orm.Event.timestamp,
+            self.orm.Event.event_id,
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.MCP.TOOL_NAME
+            ).label("mcp_tool_name"),
+            self._json_extract_otel(
+                "record_attributes", GenAIAttributes.TOOL.NAME
+            ).label("tool_name"),
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.CALL.FUNCTION
+            ).label("function_name"),
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.MCP.INPUT_ARGUMENTS
+            ).label("mcp_arguments"),
+            self._json_extract_otel(
+                "record_attributes", GenAIAttributes.TOOL.CALL_ARGUMENTS
+            ).label("tool_arguments"),
+            self._json_extract_otel(
+                "record_attributes", ErrorAttributes.TYPE
+            ).label("error_type"),
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.CALL.ERROR
+            ).label("call_error"),
+            self._json_extract_otel(
+                "record_attributes", SpanAttributes.MCP.OUTPUT_IS_ERROR
+            ).label("mcp_output_is_error"),
+        ).where(sa.and_(*tool_conditions))
+
         with self.session.begin() as session:
             base_rows = session.execute(base_stmt).all()
+            cost_rows = session.execute(cost_stmt).all()
             eval_rows = session.execute(eval_stmt).all()
             decision_rows = session.execute(decision_stmt).all()
+            tool_rows = session.execute(tool_stmt).all()
 
         base_df = pd.DataFrame(
             base_rows,
@@ -1341,11 +1495,93 @@ class SQLAlchemyDB(core_db.DB):
                 "Recent Records",
                 "Latest Record Timestamp",
                 "Average Latency (s)",
-                "Total Cost (USD)",
-                "Total Cost (Snowflake Credits)",
-                "Total Tokens",
             ],
         )
+        cost_cols = [
+            "Total Cost (USD)",
+            "Total Cost (Snowflake Credits)",
+            "Total Tokens",
+        ]
+        cost_df = pd.DataFrame(
+            cost_rows,
+            columns=["app_name", "app_version", "app_id", *cost_cols],
+        )
+        base_df = base_df.merge(
+            cost_df, on=["app_name", "app_version", "app_id"], how="left"
+        )
+        base_df[cost_cols] = base_df[cost_cols].fillna(0.0)
+
+        tool_stat_cols = [
+            "Tool Error Rate",
+            "Average Repeated Tool Calls",
+            "Average Tool Calls per Record",
+        ]
+        if tool_rows:
+            calls_by_record: Dict[Tuple[str, str, str, str], List[dict]] = {}
+            for row in tool_rows:
+                key = (row.app_name, row.app_version, row.app_id, row.record_id)
+                calls_by_record.setdefault(key, []).append({
+                    "sort_key": (
+                        row.start_timestamp,
+                        row.timestamp,
+                        row.event_id,
+                    ),
+                    "name": row.mcp_tool_name
+                    or row.tool_name
+                    or row.function_name,
+                    "arguments": row.mcp_arguments
+                    if row.mcp_arguments is not None
+                    else row.tool_arguments,
+                    "is_error": row.error_type is not None
+                    or self._is_call_error_otel_attribute(row.call_error)
+                    or self._is_true_otel_attribute(row.mcp_output_is_error),
+                })
+            record_tool_rows = []
+            for key, calls in calls_by_record.items():
+                stats = self._summarize_tool_calls(calls)
+                record_tool_rows.append({
+                    "app_name": key[0],
+                    "app_version": key[1],
+                    "app_id": key[2],
+                    **stats,
+                })
+            record_tools = pd.DataFrame(record_tool_rows)
+            group_cols = ["app_name", "app_version", "app_id"]
+            tool_totals = record_tools.groupby(
+                group_cols, as_index=False, dropna=False
+            ).agg(
+                tool_calls=("tool_calls", "sum"),
+                tool_errors=("tool_errors", "sum"),
+                repeated_tool_calls=("repeated_tool_calls", "sum"),
+                unknown_repetition=(
+                    "repeated_tool_calls",
+                    lambda values: values.isna().sum(),
+                ),
+            )
+            base_df = base_df.merge(tool_totals, on=group_cols, how="left")
+            base_df["Tool Error Rate"] = (
+                base_df["tool_errors"]
+                / base_df["tool_calls"].where(base_df["tool_calls"] > 0)
+            ).fillna(0.0)
+            base_df["Average Tool Calls per Record"] = (
+                base_df["tool_calls"] / base_df["Records"]
+            ).fillna(0.0)
+            known_records = base_df["Records"] - base_df[
+                "unknown_repetition"
+            ].fillna(0)
+            base_df["Average Repeated Tool Calls"] = base_df[
+                "repeated_tool_calls"
+            ].fillna(0) / known_records.where(known_records > 0)
+            base_df = base_df.drop(
+                columns=[
+                    "tool_calls",
+                    "tool_errors",
+                    "repeated_tool_calls",
+                    "unknown_repetition",
+                ]
+            )
+        else:
+            base_df[tool_stat_cols] = 0.0
 
         if base_df.empty:
             return base_df, []
@@ -1520,30 +1756,61 @@ class SQLAlchemyDB(core_db.DB):
             conditions.append(self.orm.Event.start_timestamp >= start_time)
         if end_time is not None:
             conditions.append(self.orm.Event.start_timestamp < end_time)
+        app_name_col = self._json_extract_otel(
+            "resource_attributes", ResourceAttributes.APP_NAME
+        ).label("app_name")
+        app_version_col = self._json_extract_otel(
+            "resource_attributes", ResourceAttributes.APP_VERSION
+        ).label("app_version")
+        record_id_col = self._json_extract_otel(
+            "record_attributes", SpanAttributes.RECORD_ID
+        )
         stmt = sa.select(
-            self._json_extract_otel(
-                "resource_attributes", ResourceAttributes.APP_NAME
-            ).label("app_name"),
-            self._json_extract_otel(
-                "resource_attributes", ResourceAttributes.APP_VERSION
-            ).label("app_version"),
+            app_name_col,
+            app_version_col,
             self._time_bucket_expr(bucket).label("time_bucket"),
-            self._json_extract_otel(
-                "record_attributes", SpanAttributes.RECORD_ID
-            ).label("record_id"),
+            record_id_col.label("record_id"),
             self._latency_seconds_expr().label("latency"),
-            sa.cast(
-                self._json_extract_otel(
-                    "record_attributes", SpanAttributes.COST.COST
-                ),
-                sa.Float,
-            ).label("cost"),
-            self._json_extract_otel(
-                "record_attributes", SpanAttributes.COST.CURRENCY
-            ).label("currency"),
         ).where(sa.and_(*conditions))
+        # Cost lives on child spans, so sum it over every non-eval span of the
+        # records selected above, per currency, as the records view does.
+        cost_col = self._json_extract_otel(
+            "record_attributes", SpanAttributes.COST.COST
+        )
+        cost_conditions = self._build_otel_app_cost_conditions(
+            app_name=app_name, app_versions=app_versions
+        )
+        cost_conditions.extend([
+            cost_col.isnot(None),
+            record_id_col.in_(
+                sa.select(record_id_col).where(*conditions).correlate(None)
+            ),
+        ])
+        cost_stmt = (
+            sa
+            .select(
+                app_name_col,
+                app_version_col,
+                record_id_col.label("record_id"),
+                sa.func.coalesce(
+                    self._json_extract_otel(
+                        "record_attributes", SpanAttributes.COST.CURRENCY
+                    ),
+                    sa.literal("USD"),
+                ).label("currency"),
+                sa.func.sum(sa.cast(cost_col, sa.Float)).label("cost"),
+            )
+            .where(sa.and_(*cost_conditions))
+            .group_by(
+                sa.text("app_name"),
+                sa.text("app_version"),
+                sa.text("record_id"),
+                sa.text("currency"),
+            )
+        )
         with self.session.begin() as session:
             rows = session.execute(stmt).all()
+            cost_rows = session.execute(cost_stmt).all()
         records = pd.DataFrame(
             rows,
             columns=[
@@ -1552,20 +1819,63 @@ class SQLAlchemyDB(core_db.DB):
                 "time_bucket",
                 "record_id",
                 "latency",
-                "cost",
-                "currency",
             ],
         )
         if records.empty:
             return records
+        # Postgres returns EXTRACT(EPOCH ...) as numeric, which arrives as
+        # Decimal; the quantiles below cannot mix Decimal with float.
+        records["latency"] = records["latency"].astype(float)
         records["time_bucket"] = pd.to_datetime(records["time_bucket"])
-        records["currency"] = records["currency"].fillna("USD")
-        records["cost"] = records["cost"].fillna(0.0)
         records = records.sort_values("time_bucket").drop_duplicates(
             subset=["app_name", "app_version", "record_id"], keep="last"
         )
+        tool_records, _ = self._get_records_and_feedback_otel(
+            app_name=app_name,
+            app_versions=app_versions,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        tool_trends = pd.DataFrame()
+        if not tool_records.empty:
+            record_tool_stats = tool_records[
+                ["record_id", "tool_calls", "tool_errors"]
+            ].drop_duplicates("record_id")
+            record_tool_stats = records[
+                ["app_name", "app_version", "time_bucket", "record_id"]
+            ].merge(record_tool_stats, on="record_id", how="left")
+            record_tool_stats[["tool_calls", "tool_errors"]] = (
+                record_tool_stats[["tool_calls", "tool_errors"]].fillna(0)
+            )
+            tool_trends = record_tool_stats.groupby(
+                ["app_name", "app_version", "time_bucket"],
+                as_index=False,
+                dropna=False,
+            ).agg(
+                tool_calls=("tool_calls", "sum"),
+                tool_errors=("tool_errors", "sum"),
+            )
+            tool_trends["tool_error_rate"] = (
+                tool_trends["tool_errors"]
+                / tool_trends["tool_calls"].where(tool_trends["tool_calls"] > 0)
+            ).fillna(0.0)
+        costs = pd.DataFrame(
+            cost_rows,
+            columns=[
+                "app_name",
+                "app_version",
+                "record_id",
+                "currency",
+                "cost",
+            ],
+        )
+        records = records.merge(
+            costs, on=["app_name", "app_version", "record_id"], how="left"
+        )
+        records["currency"] = records["currency"].fillna("USD")
+        records["cost"] = records["cost"].fillna(0.0)
         group_cols = ["app_name", "app_version", "time_bucket", "currency"]
-        return (
+        result = (
             records
             .groupby(group_cols, as_index=False, dropna=False)
             .agg(
@@ -1578,6 +1888,17 @@ class SQLAlchemyDB(core_db.DB):
             )
             .sort_values("time_bucket")
         )
+        if not tool_trends.empty:
+            result = result.merge(
+                tool_trends,
+                on=["app_name", "app_version", "time_bucket"],
+                how="left",
+            )
+        else:
+            result["tool_calls"] = 0
+            result["tool_errors"] = 0
+            result["tool_error_rate"] = 0.0
+        return result
 
     def get_eval_cost_trends(
         self,
@@ -1719,6 +2040,61 @@ class SQLAlchemyDB(core_db.DB):
         app_name: Optional[types_schema.AppName] = None,
         app_versions: Optional[List[types_schema.AppVersion]] = None,
     ) -> Tuple[pd.DataFrame, List[str]]:
+        # Non-OTel mode is only supported on SQLite and Postgres. The latency
+        # expression below needs julianday() (SQLite) or epoch extraction
+        # (Postgres), and Snowflake does not support non-OTel mode at all.
+        # Fail here with a clear error rather than emitting SQL that
+        # references a function the backend does not have.
+        dialect = self.engine.dialect.name
+        if dialect not in ("sqlite", "postgresql"):
+            raise NotImplementedError(
+                f"Leaderboard aggregates are not supported on the {dialect!r} "
+                "dialect with OTel tracing disabled. Enable OTel tracing "
+                "(the default) to use the leaderboard with this backend."
+            )
+
+        # cost_json/perf_json are stored as TEXT (TYPE_JSON = Text).
+        # _json_path_expr extracts scalar values from text-encoded JSON at the
+        # database level (json_extract on SQLite/MySQL, json_extract_path_text
+        # on PostgreSQL) so all aggregation stays in SQL rather than pulling
+        # every raw record into Python.
+        n_tokens_expr = sa.cast(
+            sa.func.coalesce(
+                self._json_path_expr(self.orm.Record.cost_json, "n_tokens"),
+                sa.literal("0"),
+            ),
+            sa.Float,
+        )
+        cost_expr = sa.cast(
+            sa.func.coalesce(
+                self._json_path_expr(self.orm.Record.cost_json, "cost"),
+                sa.literal("0"),
+            ),
+            sa.Float,
+        )
+        currency_expr = self._json_path_expr(
+            self.orm.Record.cost_json, "cost_currency"
+        )
+
+        # Dialect-aware average latency from ISO datetime strings in perf_json.
+        start_str = self._json_path_expr(
+            self.orm.Record.perf_json, "start_time"
+        )
+        end_str = self._json_path_expr(self.orm.Record.perf_json, "end_time")
+        if dialect == "postgresql":
+            latency_expr = sa.func.avg(
+                sa.extract(
+                    "epoch",
+                    sa.cast(end_str, sa.DateTime)
+                    - sa.cast(start_str, sa.DateTime),
+                )
+            )
+        else:
+            latency_expr = sa.func.avg(
+                (sa.func.julianday(end_str) - sa.func.julianday(start_str))
+                * 86400
+            )
+
         with self.session.begin() as session:
             record_stmt = sa.select(
                 self.orm.AppDefinition.app_name.label("app_name"),
@@ -1727,15 +2103,23 @@ class SQLAlchemyDB(core_db.DB):
                 sa.func.count(sa.distinct(self.orm.Record.record_id)).label(
                     "Records"
                 ),
-                sa.func.avg(
-                    self.orm.Record.cost_json["n_tokens"].as_float()
-                ).label("Total Tokens"),
-                sa.func.avg(self.orm.Record.latency).label(
-                    "Average Latency (s)"
-                ),
-                sa.func.sum(self.orm.Record.cost_json["cost"].as_float()).label(
-                    "Total Cost (USD)"
-                ),
+                sa.func.sum(n_tokens_expr).label("Total Tokens"),
+                latency_expr.label("Average Latency (s)"),
+                sa.func.sum(
+                    sa.case(
+                        (currency_expr == sa.literal("Snowflake credits"), 0.0),
+                        else_=cost_expr,
+                    )
+                ).label("Total Cost (USD)"),
+                sa.func.sum(
+                    sa.case(
+                        (
+                            currency_expr == sa.literal("Snowflake credits"),
+                            cost_expr,
+                        ),
+                        else_=0.0,
+                    )
+                ).label("Total Cost (Snowflake Credits)"),
             ).join(self.orm.Record.app)
             if app_name:
                 record_stmt = record_stmt.where(
@@ -1759,9 +2143,9 @@ class SQLAlchemyDB(core_db.DB):
                     self.orm.AppDefinition.app_version.label("app_version"),
                     self.orm.AppDefinition.app_id.label("app_id"),
                     self.orm.FeedbackResult.name.label("metric_name"),
-                    sa.func.avg(self.orm.FeedbackResult.result).label(
-                        "avg_score"
-                    ),
+                    self._avg_score_excluding_sentinel(
+                        self.orm.FeedbackResult.result
+                    ).label("avg_score"),
                 )
                 .join(
                     self.orm.Record,
@@ -1796,12 +2180,25 @@ class SQLAlchemyDB(core_db.DB):
                 "Total Tokens",
                 "Average Latency (s)",
                 "Total Cost (USD)",
+                "Total Cost (Snowflake Credits)",
             ],
         )
         if base_df.empty:
-            return base_df, []
+            empty = pd.DataFrame(
+                columns=[
+                    "app_name",
+                    "app_version",
+                    "app_id",
+                    "Records",
+                    "Total Tokens",
+                    "Average Latency (s)",
+                    "Total Cost (USD)",
+                    "Total Cost (Snowflake Credits)",
+                ]
+            )
+            empty["tags"] = pd.Series(dtype=str)
+            return empty, []
 
-        base_df["Total Cost (Snowflake Credits)"] = 0.0
         base_df["tags"] = ""
 
         feedback_col_names = []
@@ -2209,6 +2606,14 @@ class SQLAlchemyDB(core_db.DB):
                         f"{_prompt.prompt_type!r}. Prompt type is fixed after "
                         "creation."
                     )
+                # Keep when the prompt was first created; only the metadata
+                # and `updated_at` change.
+                stored = prompt_schema.Prompt.model_validate_json(
+                    _prompt.prompt_json
+                )
+                prompt = prompt.model_copy(
+                    update={"created_at": stored.created_at}
+                )
                 _prompt.prompt_json = prompt.model_dump_json()
             else:
                 _prompt = self.orm.Prompt.parse(

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from collections.abc import Sequence
+import contextlib
+import contextvars
 from contextvars import ContextVar
 import inspect
 import logging
@@ -225,6 +228,14 @@ def _resolve_attributes(
         value_string_to_value = all_kwargs.copy()
         value_string_to_value["return"] = ret
         for k, v in attributes.items():
+            if v not in value_string_to_value:
+                logger.warning(
+                    "Skipping span attribute %r: %r is not an argument of "
+                    "the instrumented function or 'return'.",
+                    k,
+                    v,
+                )
+                continue
             resolved[k] = value_string_to_value[v]
         return resolved
     return attributes.copy()
@@ -256,6 +267,12 @@ def _set_span_attributes(
     # callable.
     sig = inspect.signature(func)
     bound_args = sig.bind_partial(*args, **kwargs).arguments
+    # Fill in parameters the caller left at their defaults so attributes
+    # mapped to them resolve. Unlike `BoundArguments.apply_defaults`, this
+    # does not add empty `*args`/`**kwargs` placeholders.
+    for name, param in sig.parameters.items():
+        if name not in bound_args and param.default is not param.empty:
+            bound_args[name] = param.default
     all_kwargs = {**kwargs, **bound_args}
     if not only_set_user_defined_attributes:
         # Set general span attributes.
@@ -429,6 +446,139 @@ def _finalize_span(
         raise exception
 
 
+def _wraps_coroutine_function(func: Callable) -> bool:
+    """Whether a sync `func` is a decorator wrapper around an `async def`.
+
+    `inspect.iscoroutinefunction` does not follow `__wrapped__`, so an
+    `async def` behind a plain `functools.wraps` decorator (OpenAI's
+    `AsyncCompletions.create` is one) looks like a sync function.
+    """
+    try:
+        unwrapped = inspect.unwrap(func)
+    except ValueError:
+        return False
+    return unwrapped is not func and inspect.iscoroutinefunction(unwrapped)
+
+
+def _wraps_async_generator_function(func: Callable) -> bool:
+    """Whether a sync `func` is a decorator wrapper around an async generator.
+
+    The streaming counterpart of `_wraps_coroutine_function`:
+    `inspect.isasyncgenfunction` does not follow `__wrapped__` either.
+    """
+    try:
+        unwrapped = inspect.unwrap(func)
+    except ValueError:
+        return False
+    return unwrapped is not func and inspect.isasyncgenfunction(unwrapped)
+
+
+async def _stream_in_call(
+    start: Callable[
+        [], tuple[AsyncGenerator, _DetachedFunctionCall | None, Callable | None]
+    ],
+) -> AsyncGenerator:
+    """Re-yield an async generator inside a detached function call span.
+
+    `start` runs when the caller first advances the stream and returns the
+    async generator to re-yield, the call holding its span, and the `finish`
+    that ends the span. With no call, the stream is passed through untraced.
+
+    Each step of the generator runs with the span current, so spans it
+    creates are children of it. Values passed to `asend`, exceptions passed
+    to `athrow`, and `aclose` are forwarded to it, so the stream behaves like
+    the generator itself. When the stream ends, raises, or is abandoned by
+    the consumer, `finish` is called with the consumed chunks, the exception
+    (if any), and the time of the first yield, and ends the span.
+    """
+    result, call, finish = start()
+    step = call.step if call is not None else contextlib.nullcontext
+    chunks = []
+    first_yield: float | None = None
+    func_exception: Exception | None = None
+    try:
+        with step():
+            try:
+                curr = await result.__anext__()
+            except StopAsyncIteration:
+                return
+        while True:
+            if first_yield is None:
+                first_yield = time.perf_counter()
+            chunks.append(curr)
+            try:
+                sent = yield curr
+            except GeneratorExit:
+                with step():
+                    await result.aclose()
+                raise
+            except BaseException as e:
+                with step():
+                    try:
+                        curr = await result.athrow(e)
+                    except StopAsyncIteration:
+                        return
+                continue
+            with step():
+                try:
+                    if sent is None:
+                        curr = await result.__anext__()
+                    else:
+                        curr = await result.asend(sent)
+                except StopAsyncIteration:
+                    return
+    except Exception as e:
+        if finish is None:
+            raise
+        func_exception = e
+    finally:
+        # Also runs when the consumer abandons the stream, so a partially
+        # consumed stream is still measured.
+        if finish is not None:
+            finish(chunks, func_exception, first_yield=first_yield)
+
+
+class _DetachedFunctionCall:
+    """Holds a function call span open without leaving it current in the caller.
+
+    A generator's span lives as long as its stream, but the caller holds the
+    stream between chunks and may stop reading at any point. So the span and
+    the record baggage are set up in a private context, and only attached
+    around each step that runs user code (see `step`). Between chunks, and
+    after the caller walks away, nothing of the stream is attached in the
+    caller's context.
+    """
+
+    def __init__(self, function_call_context_manager) -> None:
+        self._function_call_context_manager = function_call_context_manager
+        self._private_context = contextvars.copy_context()
+        self._otel_context = None
+
+    def __enter__(self) -> Span:
+        span = self._private_context.run(
+            self._function_call_context_manager.__enter__
+        )
+        self._otel_context = self._private_context.run(context_api.get_current)
+        return span
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return self._private_context.run(
+            self._function_call_context_manager.__exit__,
+            exc_type,
+            exc_val,
+            exc_tb,
+        )
+
+    @contextlib.contextmanager
+    def step(self):
+        """Make the span and its baggage current for one step of user code."""
+        token = context_api.attach(self._otel_context)
+        try:
+            yield
+        finally:
+            context_api.detach(token)
+
+
 class instrument:
     enabled: bool = True
 
@@ -519,11 +669,14 @@ class instrument:
         def convert_to_generator(func, instance, args, kwargs):
             span_end_callbacks = kwargs.pop(TRULENS_SPAN_END_CALLBACKS, [])
             func_name_for_call = _func_name_for_instance(instance)
-            with create_function_call_context_manager(
-                self.create_new_span,
-                func_name_for_call,
-                span_type=self.span_type,
-            ) as span:
+            call = _DetachedFunctionCall(
+                create_function_call_context_manager(
+                    self.create_new_span,
+                    func_name_for_call,
+                    span_type=self.span_type,
+                )
+            )
+            with call as span:
                 ret = None
                 func_exception: Exception | None = None
                 started = time.perf_counter()
@@ -531,12 +684,18 @@ class instrument:
                 streamed = False
                 # Run function.
                 try:
-                    result = func(*args, **kwargs)
+                    with call.step():
+                        result = func(*args, **kwargs)
                     if isinstance(result, types.GeneratorType):
                         streamed = True
                         yield "is_generator"
                         ret = []
-                        for curr in result:
+                        while True:
+                            with call.step():
+                                try:
+                                    curr = next(result)
+                                except StopIteration:
+                                    break
                             if first_yield is None:
                                 first_yield = time.perf_counter()
                             ret.append(curr)
@@ -551,55 +710,23 @@ class instrument:
                     # None as a return value.
                     func_exception = e
                 finally:
-                    if streamed:
-                        # Also runs when the consumer abandons the generator,
-                        # so a partially consumed stream is still measured.
-                        _set_streaming_attributes(
-                            span,
-                            started,
-                            first_yield,
-                            len(ret) if ret else 0,
-                        )
-                    _finalize_span(
-                        span,
-                        self.span_type,
-                        func_name_for_call,
-                        func,
-                        func_exception,
-                        self.attributes,
-                        instance,
-                        args,
-                        kwargs,
-                        ret,
-                        self.only_set_user_defined_attributes,
-                        span_end_callbacks,
-                    )
-                    return ret
-
-        @wrapt.decorator
-        async def async_wrapper(func, instance, args, kwargs):
-            if not self.enabled or get_baggage("__trulens_recording__") is None:
-                return await func(*args, **kwargs)
-            span_end_callbacks = kwargs.pop(TRULENS_SPAN_END_CALLBACKS, [])
-            func_name_for_call = _func_name_for_instance(instance)
-            with create_function_call_context_manager(
-                self.create_new_span,
-                func_name_for_call,
-                span_type=self.span_type,
-            ) as span:
-                ret = None
-                func_exception: Exception | None = None
-                # Run function.
-                try:
-                    ret = await func(*args, **kwargs)
-                except asyncio.CancelledError:
-                    try:
+                    with call.step():
+                        if streamed:
+                            # Also runs when the consumer abandons the
+                            # generator, so a partially consumed stream is
+                            # still measured.
+                            _set_streaming_attributes(
+                                span,
+                                started,
+                                first_yield,
+                                len(ret) if ret else 0,
+                            )
                         _finalize_span(
                             span,
                             self.span_type,
                             func_name_for_call,
                             func,
-                            None,
+                            func_exception,
                             self.attributes,
                             instance,
                             args,
@@ -608,85 +735,236 @@ class instrument:
                             self.only_set_user_defined_attributes,
                             span_end_callbacks,
                         )
-                    except Exception:
+                    return ret
+
+        @wrapt.decorator
+        async def async_wrapper(func, instance, args, kwargs):
+            if not self.enabled or get_baggage("__trulens_recording__") is None:
+                return await func(*args, **kwargs)
+            span_end_callbacks = kwargs.pop(TRULENS_SPAN_END_CALLBACKS, [])
+            func_name_for_call = _func_name_for_instance(instance)
+            call = _DetachedFunctionCall(
+                create_function_call_context_manager(
+                    self.create_new_span,
+                    func_name_for_call,
+                    span_type=self.span_type,
+                )
+            )
+            span = call.__enter__()
+            started = time.perf_counter()
+
+            def finish(ret, func_exception, cancelled=None, **stream):
+                # Set the span attributes, then end the span. Like the other
+                # wrappers, this raises `func_exception` (or `cancelled`)
+                # once the span has ended. `_stream_in_call` passes
+                # `first_yield`, which marks `ret` as the consumed chunks.
+                exc = cancelled
+                try:
+                    with call.step():
+                        if stream:
+                            _set_streaming_attributes(
+                                span,
+                                started,
+                                stream["first_yield"],
+                                len(ret) if ret else 0,
+                            )
+                        _finalize_span(
+                            span,
+                            self.span_type,
+                            func_name_for_call,
+                            func,
+                            func_exception,
+                            self.attributes,
+                            instance,
+                            args,
+                            kwargs,
+                            ret,
+                            self.only_set_user_defined_attributes,
+                            span_end_callbacks,
+                        )
+                except BaseException as e:
+                    if exc is None:
+                        exc = e
+                    else:
                         logger.exception(
                             "Error finalizing span during cancellation."
                         )
-                    raise
-                except Exception as e:
-                    # We want to get into the next clause to allow the users
-                    # to still add attributes. It's on the user to deal with
-                    # None as a return value.
-                    func_exception = e
-                # Set span attributes.
-                _finalize_span(
-                    span,
-                    self.span_type,
-                    func_name_for_call,
-                    func,
-                    func_exception,
-                    self.attributes,
-                    instance,
-                    args,
-                    kwargs,
-                    ret,
-                    self.only_set_user_defined_attributes,
-                    span_end_callbacks,
-                )
-            return ret
+                if exc is None:
+                    call.__exit__(None, None, None)
+                    return ret
+                call.__exit__(type(exc), exc, exc.__traceback__)
+                raise exc
+
+            # Run function.
+            try:
+                with call.step():
+                    ret = await func(*args, **kwargs)
+            except asyncio.CancelledError as e:
+                return finish(None, None, cancelled=e)
+            except Exception as e:
+                # We want to get into the next clause to allow the users
+                # to still add attributes. It's on the user to deal with
+                # None as a return value.
+                return finish(None, e)
+
+            if not inspect.isasyncgen(ret):
+                return finish(ret, None)
+
+            # An async function can hand back an async generator instead of
+            # yielding itself, just as a sync function can return a
+            # generator. Keep this span open until the caller is done with
+            # the stream, and record what they actually consumed.
+            return _stream_in_call(lambda: (ret, call, finish))
 
         @wrapt.decorator
-        async def async_generator_wrapper(func, instance, args, kwargs):
+        def coroutine_returning_wrapper(func, instance, args, kwargs):
+            # A sync callable around an `async def`, such as a plain
+            # `functools.wraps` decorator. It runs at call time and usually
+            # returns a coroutine, so the span stays open until the caller
+            # awaits that coroutine. Around an async generator function it
+            # returns an async generator instead, and the span stays open
+            # until the caller is done with the stream. If it returns anything
+            # else (it ran the coroutine itself), it is treated like any sync
+            # function.
             if not self.enabled or get_baggage("__trulens_recording__") is None:
-                async for curr in func(*args, **kwargs):
-                    yield curr
-                return
+                return func(*args, **kwargs)
             span_end_callbacks = kwargs.pop(TRULENS_SPAN_END_CALLBACKS, [])
             func_name_for_call = _func_name_for_instance(instance)
-            with create_function_call_context_manager(
-                self.create_new_span,
-                func_name_for_call,
-                span_type=self.span_type,
-            ) as span:
-                ret = None
-                func_exception: Exception | None = None
-                started = time.perf_counter()
-                first_yield: float | None = None
-                # Run function.
+            call = _DetachedFunctionCall(
+                create_function_call_context_manager(
+                    self.create_new_span,
+                    func_name_for_call,
+                    span_type=self.span_type,
+                )
+            )
+            span = call.__enter__()
+            started = time.perf_counter()
+
+            def finish(ret, func_exception, cancelled=None, **stream):
+                # Set the span attributes, then end the span. Like the other
+                # wrappers, this raises `func_exception` (or `cancelled`)
+                # once the span has ended. `_stream_in_call` passes
+                # `first_yield`, which marks `ret` as the consumed chunks.
+                exc = cancelled
                 try:
+                    with call.step():
+                        if stream:
+                            _set_streaming_attributes(
+                                span,
+                                started,
+                                stream["first_yield"],
+                                len(ret) if ret else 0,
+                            )
+                        _finalize_span(
+                            span,
+                            self.span_type,
+                            func_name_for_call,
+                            func,
+                            func_exception,
+                            self.attributes,
+                            instance,
+                            args,
+                            kwargs,
+                            ret,
+                            self.only_set_user_defined_attributes,
+                            span_end_callbacks,
+                        )
+                except BaseException as e:
+                    if exc is None:
+                        exc = e
+                    else:
+                        logger.exception(
+                            "Error finalizing span during cancellation."
+                        )
+                if exc is None:
+                    call.__exit__(None, None, None)
+                    return ret
+                call.__exit__(type(exc), exc, exc.__traceback__)
+                raise exc
+
+            try:
+                with call.step():
                     result = func(*args, **kwargs)
-                    ret = []
-                    async for curr in result:
-                        if first_yield is None:
-                            first_yield = time.perf_counter()
-                        ret.append(curr)
-                        yield curr
+            except Exception as e:
+                return finish(None, e)
+            if inspect.isasyncgen(result):
+                return _stream_in_call(lambda: (result, call, finish))
+            if not inspect.iscoroutine(result):
+                return finish(result, None)
+
+            async def await_in_span():
+                try:
+                    with call.step():
+                        ret = await result
+                except asyncio.CancelledError as e:
+                    return finish(None, None, cancelled=e)
                 except Exception as e:
-                    # We want to get into the next clause to allow the users
-                    # to still add attributes. It's on the user to deal with
-                    # None as a return value.
-                    func_exception = e
-                finally:
-                    _set_streaming_attributes(
-                        span,
-                        started,
-                        first_yield,
-                        len(ret) if ret else 0,
-                    )
-                    _finalize_span(
-                        span,
-                        self.span_type,
+                    return finish(None, e)
+                return finish(ret, None)
+
+            return await_in_span()
+
+        @wrapt.decorator
+        def async_generator_wrapper(func, instance, args, kwargs):
+            # Like the async generator function it wraps, calling this runs
+            # nothing: the span opens when the caller first advances the
+            # stream, in the caller's context at that point.
+            def start():
+                if (
+                    not self.enabled
+                    or get_baggage("__trulens_recording__") is None
+                ):
+                    return func(*args, **kwargs), None, None
+                span_end_callbacks = kwargs.pop(TRULENS_SPAN_END_CALLBACKS, [])
+                func_name_for_call = _func_name_for_instance(instance)
+                call = _DetachedFunctionCall(
+                    create_function_call_context_manager(
+                        self.create_new_span,
                         func_name_for_call,
-                        func,
-                        func_exception,
-                        self.attributes,
-                        instance,
-                        args,
-                        kwargs,
-                        ret,
-                        self.only_set_user_defined_attributes,
-                        span_end_callbacks,
+                        span_type=self.span_type,
                     )
+                )
+                span = call.__enter__()
+                started = time.perf_counter()
+
+                def finish(ret, func_exception, first_yield=None):
+                    # Set the span attributes, then end the span, raising
+                    # `func_exception` once it has ended.
+                    try:
+                        with call.step():
+                            _set_streaming_attributes(
+                                span,
+                                started,
+                                first_yield,
+                                len(ret) if ret else 0,
+                            )
+                            _finalize_span(
+                                span,
+                                self.span_type,
+                                func_name_for_call,
+                                func,
+                                func_exception,
+                                self.attributes,
+                                instance,
+                                args,
+                                kwargs,
+                                ret,
+                                self.only_set_user_defined_attributes,
+                                span_end_callbacks,
+                            )
+                    except BaseException as e:
+                        call.__exit__(type(e), e, e.__traceback__)
+                        raise
+                    call.__exit__(None, None, None)
+
+                try:
+                    with call.step():
+                        result = func(*args, **kwargs)
+                except Exception as e:
+                    finish(None, e)
+                return result, call, finish
+
+            return _stream_in_call(start)
 
         # Check if already wrapped if not allowing multiple wrappers.
         if self.must_be_first_wrapper:
@@ -704,6 +982,10 @@ class instrument:
             ret = async_generator_wrapper(func)
         elif inspect.iscoroutinefunction(func):
             ret = async_wrapper(func)
+        elif _wraps_coroutine_function(func) or (
+            _wraps_async_generator_function(func)
+        ):
+            ret = coroutine_returning_wrapper(func)
         else:
             ret = sync_wrapper(func)
         ret.__dict__[TRULENS_INSTRUMENT_WRAPPER_FLAG] = True
@@ -1165,7 +1447,8 @@ def instrument_tools(
     """Instrument a tools dictionary in place for clean tool span names.
 
     Replaces each tool in the dictionary with a wrapper that produces spans
-    named after the tool (e.g., "add", "multiply") when invoke() is called.
+    named after the tool (e.g., "add", "multiply") when `invoke_method` is
+    called. Other methods are passed through to the tool untraced.
 
     This is the least invasive way to get clean tool spans - no changes
     to app code required beyond this one setup call.
@@ -1195,17 +1478,20 @@ def instrument_tools(
             span_type=SpanAttributes.SpanType.TOOL,
         )(original_invoke)
 
-        # Create a wrapper that delegates to the original tool
-        # but uses the instrumented invoke
+        # Create a wrapper that delegates to the original tool but uses the
+        # instrumented method under the name it was taken from, so
+        # `invoke_method="ainvoke"` traces `ainvoke` and leaves `invoke` alone.
         class ToolWrapper:
-            def __init__(self, original_tool, instrumented_invoke):
+            def __init__(
+                self, original_tool, invoke_method, instrumented_invoke
+            ):
                 self._tool = original_tool
                 self._instrumented_invoke = instrumented_invoke
-
-            def invoke(self, *args, **kwargs):
-                return self._instrumented_invoke(*args, **kwargs)
+                setattr(self, invoke_method, instrumented_invoke)
 
             def __getattr__(self, name):
                 return getattr(self._tool, name)
 
-        tools_by_name[name] = ToolWrapper(tool, instrumented_invoke)
+        tools_by_name[name] = ToolWrapper(
+            tool, invoke_method, instrumented_invoke
+        )

@@ -1,4 +1,4 @@
-from concurrent.futures import as_completed
+import logging
 from typing import Any, List
 
 from llama_index.core.indices.query.schema import QueryBundle
@@ -7,13 +7,19 @@ from llama_index.core.query_engine.retriever_query_engine import (
 )
 from llama_index.core.schema import NodeWithScore
 from trulens.core.feedback import feedback as core_feedback
+from trulens.core.guardrails import base as guardrails_base
 from trulens.core.utils.threading import ThreadPoolExecutor
+
+logger = logging.getLogger(__name__)
 
 
 class WithFeedbackFilterNodes(RetrieverQueryEngine):
     """
     A BaseQueryEngine that filters documents using a minimum threshold
     on a feedback function before returning them.
+
+    Unparsable or non-finite feedback scores exclude the affected node and
+    log a warning, matching the core context filter.
 
     Args:
         feedback: use this feedback function to score each document.
@@ -83,21 +89,30 @@ class WithFeedbackFilterNodes(RetrieverQueryEngine):
         # Get relevant docs using super class:
         nodes = self.query_engine.retrieve(query_bundle=query)
 
+        # Evaluate the filter on each node in parallel. Results are read back
+        # in retrieval order so the kept nodes keep the retriever's ranking.
         with ThreadPoolExecutor(max_workers=max(1, len(nodes))) as ex:
-            future_to_node = {
+            futures = [
                 ex.submit(
                     lambda node=node: self.feedback(query, node.node.get_text())
-                ): node
+                )
                 for node in nodes
-            }
+            ]
             filtered = []
-            for future in as_completed(future_to_node):
-                node = future_to_node[future]
+            for node, future in zip(nodes, futures):
                 result = future.result()
                 if not isinstance(result, float):
                     raise ValueError(
                         "Guardrails can only be used with feedback functions that return a float."
                     )
+                try:
+                    guardrails_base._validate_feedback_score(result)
+                except ValueError:
+                    logger.warning(
+                        "Excluding node with invalid guardrail score %r.",
+                        result,
+                    )
+                    continue
                 if (
                     self.feedback.higher_is_better and result > self.threshold
                 ) or (

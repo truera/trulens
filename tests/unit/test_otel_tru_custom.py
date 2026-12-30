@@ -3,11 +3,12 @@ Tests for OTEL instrument decorator and custom app.
 """
 
 import gc
+from unittest import mock
 import weakref
 
-import pytest
 from trulens.apps.app import TruApp
 from trulens.core.otel.instrument import instrument
+from trulens.core.utils import serial as serial_utils
 from trulens.otel.semconv.trace import SpanAttributes
 
 import tests.util.otel_tru_app_test_case
@@ -72,9 +73,6 @@ class TestOtelTruCustom(tests.util.otel_tru_app_test_case.OtelTruAppTestCase):
             app=app, main_method=app.respond_to_query, TruAppClass=TruApp
         )
 
-    @pytest.mark.skip(
-        reason="Golden file comparison skipped - span structure varies across environments"
-    )
     def test_smoke(self) -> None:
         # Create and run app.
         test_app = TestApp()
@@ -84,7 +82,10 @@ class TestOtelTruCustom(tests.util.otel_tru_app_test_case.OtelTruAppTestCase):
         )
         with custom_app:
             test_app.respond_to_query("throw")
-        # Smoke test - just verify it runs without errors
+        # Compare results to expected.
+        self._compare_events_to_golden_dataframe(
+            "tests/unit/static/golden/test_otel_tru_custom__test_smoke.csv"
+        )
         # Check we can still call the app after recording once.
         with custom_app:
             test_app.respond_to_query("throw")
@@ -107,6 +108,18 @@ class TestOtelTruCustom(tests.util.otel_tru_app_test_case.OtelTruAppTestCase):
         self._compare_record_attributes_to_golden_dataframe(
             "tests/unit/static/golden/test_otel_tru_custom__test_smoke.csv"
         )
+
+    def test_otel_path_does_not_construct_lens(self) -> None:
+        """Instrumenting and recording under OTEL must not depend on `Lens`."""
+        with mock.patch.object(
+            serial_utils.Lens,
+            "__init__",
+            side_effect=AssertionError("Lens constructed on the OTEL path"),
+        ):
+            test_app = TestApp()
+            custom_app = TruApp(test_app, app_name="no_lens", app_version="v1")
+            with custom_app:
+                test_app.respond_to_query("test")
 
     def test_incorrect_span_attributes(self) -> None:
         class MyProblematicApp:

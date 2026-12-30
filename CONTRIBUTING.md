@@ -117,12 +117,31 @@ TruLens uses OpenTelemetry for tracing. Work in this area includes:
 
 See [Design Principles](docs/contributing/design.md) for architecture context.
 
+Non-OTEL (legacy) code, including `Lens`, `Select`, and the legacy
+instrumentation and record path, is deprecated and frozen. We do not accept
+feature or refactoring PRs against it; only security fixes and fixes for
+crashes that affect OTEL users. See
+[Legacy (Non-OTEL) Mode](POLICIES.md#legacy-non-otel-mode).
+
 ### Experimental Features
 
 Have an idea that pushes TruLens in a new direction? Experimental features use
 the `experimental_` prefix and can be toggled via `TruSession.experimental_enable_feature()`.
 
 Past community contributions include the SQLAlchemy connector and LiteLLM provider.
+
+---
+
+## When Two Pull Requests Fix the Same Issue
+
+Claiming an issue before you start avoids most overlap. When two pull requests
+still address the same issue:
+
+- The first pull request that correctly fixes the issue gets priority for review
+  and merge.
+- If a later pull request also adds more than the fix, such as extra options,
+  tests or documentation, rebase it onto the first after that one merges, so that
+  it contains only the additions. It is then reviewed as its own change.
 
 ---
 

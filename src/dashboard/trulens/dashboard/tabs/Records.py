@@ -19,7 +19,6 @@ from trulens.dashboard.utils.dashboard_utils import _get_event_otel_spans
 from trulens.dashboard.utils.dashboard_utils import _show_no_records_error
 from trulens.dashboard.utils.dashboard_utils import get_feedback_defs
 from trulens.dashboard.utils.dashboard_utils import get_records_and_feedback
-from trulens.dashboard.utils.dashboard_utils import is_sis_compatibility_enabled
 from trulens.dashboard.utils.dashboard_utils import (
     read_query_params_into_session_state,
 )
@@ -322,7 +321,7 @@ def _render_record_detail(
     # Fetched before the metrics row so that time-to-first-token can be shown
     # alongside latency, and reused for the trace viewer further down.
     event_spans: List[OtelSpan] = []
-    if not is_sis_compatibility_enabled() and is_otel_tracing_enabled():
+    if is_otel_tracing_enabled():
         event_spans = _get_event_otel_spans(
             selected_row["record_id"], selected_row["app_name"]
         )
@@ -360,13 +359,7 @@ def _render_record_detail(
 
     # Trace details
 
-    if is_sis_compatibility_enabled():
-        st.subheader("Trace Details")
-        st.json(record_json, expanded=1)
-
-        st.subheader("App Details")
-        st.json(app_json, expanded=1)
-    elif is_otel_tracing_enabled():
+    if is_otel_tracing_enabled():
         with trace_details:
             st.subheader("Trace Details")
             if event_spans:
@@ -567,6 +560,19 @@ def _build_grid_options(
         header_name="Total Cost (App)",
         filter="agNumberColumnFilter",
     )
+    for column, header in {
+        "llm_calls": "LLM Calls (#)",
+        "tool_calls": "Tool Calls (#)",
+        "tool_errors": "Tool Errors (#)",
+        "repeated_tool_calls": "Repeated Tool Calls (#)",
+        "failed_then_retried": "Failed Then Retried (#)",
+    }.items():
+        if column in df.columns:
+            gb.configure_column(
+                column,
+                header_name=header,
+                filter="agNumberColumnFilter",
+            )
     # Dynamically include all nonzero eval cost columns and hide zero/missing ones
     has_eval_sf = (
         "eval_cost_snowflake" in df.columns
@@ -709,33 +715,32 @@ def _render_grid(
     feedback_directions: Dict[str, bool],
     version_metadata_col_names: Sequence[str],
 ):
-    if not is_sis_compatibility_enabled():
-        try:
-            import st_aggrid
-            from st_aggrid.shared import ColumnsAutoSizeMode
-            from st_aggrid.shared import DataReturnMode
+    try:
+        import st_aggrid
+        from st_aggrid.shared import ColumnsAutoSizeMode
+        from st_aggrid.shared import DataReturnMode
 
-            event = st_aggrid.AgGrid(
-                df,
-                gridOptions=_build_grid_options(
-                    df=df,
-                    feedback_col_names=feedback_col_names,
-                    feedback_directions=feedback_directions,
-                    version_metadata_col_names=version_metadata_col_names,
-                ),
-                update_on=["selectionChanged"],
-                custom_css={**aggrid_css, **radio_button_css},
-                columns_auto_size_mode=ColumnsAutoSizeMode.NO_AUTOSIZE,
-                fit_columns_on_grid_load=False,
-                reload_data=True,
-                data_return_mode=DataReturnMode.FILTERED,
-                allow_unsafe_jscode=True,
-            )
-            return pd.DataFrame(event.selected_rows)
+        event = st_aggrid.AgGrid(
+            df,
+            gridOptions=_build_grid_options(
+                df=df,
+                feedback_col_names=feedback_col_names,
+                feedback_directions=feedback_directions,
+                version_metadata_col_names=version_metadata_col_names,
+            ),
+            update_on=["selectionChanged"],
+            custom_css={**aggrid_css, **radio_button_css},
+            columns_auto_size_mode=ColumnsAutoSizeMode.NO_AUTOSIZE,
+            fit_columns_on_grid_load=False,
+            reload_data=True,
+            data_return_mode=DataReturnMode.FILTERED,
+            allow_unsafe_jscode=True,
+        )
+        return pd.DataFrame(event.selected_rows)
 
-        except ImportError:
-            # Fallback to st.dataframe if st_aggrid is not installed
-            pass
+    except ImportError:
+        # Fallback to st.dataframe if st_aggrid is not installed
+        pass
 
     # Build column order dynamically for eval cost columns
     eval_cols_to_show = []
@@ -759,6 +764,11 @@ def _render_grid(
         "record_metadata",
         "total_tokens",
         "total_cost",
+        "llm_calls",
+        "tool_calls",
+        "tool_errors",
+        "repeated_tool_calls",
+        "failed_then_retried",
         *eval_cols_to_show,
         "cost_currency",
         "latency",
@@ -892,6 +902,18 @@ def _build_thread_summary(
             "cost_currency": first["cost_currency"],
             "latency": group_sorted["latency"].sum(),
         }
+        for stat in (
+            "llm_calls",
+            "tool_calls",
+            "tool_errors",
+            "failed_then_retried",
+        ):
+            if stat in group_sorted.columns:
+                row[stat] = group_sorted[stat].sum()
+        if "repeated_tool_calls" in group_sorted.columns:
+            row["repeated_tool_calls"] = group_sorted[
+                "repeated_tool_calls"
+            ].sum(min_count=1)
         if sort_col and sort_col in ranking_group.columns:
             values = pd.to_numeric(
                 ranking_group[sort_col], errors="coerce"
@@ -1073,32 +1095,31 @@ def _render_thread_grid(
     feedback_directions: Dict[str, bool],
     conversation_cols: Optional[Sequence[str]] = None,
 ):
-    if not is_sis_compatibility_enabled():
-        try:
-            import st_aggrid
-            from st_aggrid.shared import ColumnsAutoSizeMode
-            from st_aggrid.shared import DataReturnMode
+    try:
+        import st_aggrid
+        from st_aggrid.shared import ColumnsAutoSizeMode
+        from st_aggrid.shared import DataReturnMode
 
-            event = st_aggrid.AgGrid(
-                df,
-                gridOptions=_build_thread_grid_options(
-                    df=df,
-                    feedback_col_names=feedback_col_names,
-                    feedback_directions=feedback_directions,
-                    conversation_cols=conversation_cols,
-                ),
-                update_on=["selectionChanged"],
-                custom_css={**aggrid_css, **radio_button_css},
-                columns_auto_size_mode=ColumnsAutoSizeMode.NO_AUTOSIZE,
-                fit_columns_on_grid_load=False,
-                reload_data=True,
-                data_return_mode=DataReturnMode.FILTERED,
-                allow_unsafe_jscode=True,
-                key=f"{page_name}.thread_grid",
-            )
-            return pd.DataFrame(event.selected_rows)
-        except ImportError:
-            pass
+        event = st_aggrid.AgGrid(
+            df,
+            gridOptions=_build_thread_grid_options(
+                df=df,
+                feedback_col_names=feedback_col_names,
+                feedback_directions=feedback_directions,
+                conversation_cols=conversation_cols,
+            ),
+            update_on=["selectionChanged"],
+            custom_css={**aggrid_css, **radio_button_css},
+            columns_auto_size_mode=ColumnsAutoSizeMode.NO_AUTOSIZE,
+            fit_columns_on_grid_load=False,
+            reload_data=True,
+            data_return_mode=DataReturnMode.FILTERED,
+            allow_unsafe_jscode=True,
+            key=f"{page_name}.thread_grid",
+        )
+        return pd.DataFrame(event.selected_rows)
+    except ImportError:
+        pass
 
     column_order = [
         "conversation_id",
@@ -1297,39 +1318,73 @@ def _render_thread(
     total_cost = subset[subset["cost_currency"] == cost_currency][
         "total_cost"
     ].sum()
-    total_time = subset["latency"].sum()
+    starts = pd.to_datetime(subset["ts"])
+    ends = starts + pd.to_timedelta(subset["latency"].fillna(0.0), unit="s")
+    duration = (ends.max() - starts.min()).total_seconds()
     total_tokens = int(subset["total_tokens"].sum())
+    llm_calls = int(subset.get("llm_calls", pd.Series(dtype=int)).sum())
+    tool_calls = int(subset.get("tool_calls", pd.Series(dtype=int)).sum())
+    tool_errors = int(subset.get("tool_errors", pd.Series(dtype=int)).sum())
+    models_used = sorted({
+        model
+        for models in subset.get("models_used", pd.Series(dtype=object))
+        if isinstance(models, (list, tuple, set))
+        for model in models
+    })
 
     # Left: chat-style timeline. Right: conversation-level stats.
     timeline_col, stats_col = st.columns(2)
     with timeline_col:
         _render_conversation_timeline(subset)
     with stats_col:
-        stat_top = st.columns(2)
-        stat_bottom = st.columns(2)
-        with stat_top[0].container(height=128, border=True):
+        stat_rows = [st.columns(2) for _ in range(4)]
+        with stat_rows[0][0].container(height=128, border=True):
             st.metric(
                 label="Turns (#)",
                 value=len(subset),
                 help="Number of messages (records) in this conversation.",
             )
-        with stat_top[1].container(height=128, border=True):
+        with stat_rows[0][1].container(height=128, border=True):
             st.metric(
-                label="Total time (s)",
-                value=f"{total_time:.3g}",
-                help="Sum of per-turn latency across the conversation.",
+                label="Duration (s)",
+                value=f"{duration:.3g}",
+                help="Elapsed time from the first turn's start to the last turn's end.",
             )
-        with stat_bottom[0].container(height=128, border=True):
+        with stat_rows[1][0].container(height=128, border=True):
             st.metric(
                 label=f"Total cost ({cost_currency})",
                 value=_format_cost(total_cost, cost_currency),
                 help="Sum of app execution cost across all turns (excludes eval cost).",
             )
-        with stat_bottom[1].container(height=128, border=True):
+        with stat_rows[1][1].container(height=128, border=True):
             st.metric(
                 label="Total AI tokens (#)",
                 value=f"{total_tokens:,}",
                 help="Sum of tokens generated across all turns.",
+            )
+        with stat_rows[2][0].container(height=128, border=True):
+            st.metric(
+                label="LLM calls (#)",
+                value=f"{llm_calls:,}",
+                help="Number of generation spans in this conversation.",
+            )
+        with stat_rows[2][1].container(height=128, border=True):
+            st.metric(
+                label="Models used",
+                value=", ".join(models_used) if models_used else "—",
+                help="Distinct models reported by generation spans.",
+            )
+        with stat_rows[3][0].container(height=128, border=True):
+            st.metric(
+                label="Tool calls (#)",
+                value=f"{tool_calls:,}",
+                help="Number of TOOL and MCP spans in this conversation.",
+            )
+        with stat_rows[3][1].container(height=128, border=True):
+            st.metric(
+                label="Tool errors (#)",
+                value=f"{tool_errors:,}",
+                help="Tool spans that reported an error type.",
             )
 
     available_metrics = [

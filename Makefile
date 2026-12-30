@@ -8,10 +8,14 @@ SHELL := /bin/bash
 REPO_ROOT := $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
 PYTEST := poetry run pytest --rootdir=. -s -r fex --durations=0
 PYTEST_ISOLATED := poetry run pytest --rootdir=. -s -r fex --durations=0 -n auto --dist=loadscope
-POETRY_DIRS := $(shell find . \
-	-not -path "./dist/*" \
-	-maxdepth 4 \
-	-name "*pyproject.toml" \
+# The projects this repository publishes: the root trulens package and every
+# package under src/. This used to search the whole tree, which also matched
+# examples that carry their own pyproject.toml, such as
+# examples/experimental/EDD. upload-all then built the example and passed it to
+# twine with the release, and bump-version-% set it to the release version.
+POETRY_DIRS := . $(shell find ./src \
+	-maxdepth 3 \
+	-name "pyproject.toml" \
 	-exec dirname {} \;)
 CONDA_BUILD_DIRS := $(shell find . \
 	-maxdepth 4 \
@@ -66,11 +70,8 @@ env-tests-basic:
 	make env-tests
 
 env-tests-optional: env env-tests
-	# NOTE: Excluding nemo group due to langchain 1.x incompatibility
-	# nemoguardrails requires langchain<0.4.0, but langgraph requires langchain>=1.0.0
-	# Install nemo separately with: poetry install --with nemo (requires langchain<1.0)
-	poetry install --with apps,providers --without nemo
-	poetry run pip install \
+	poetry install --with apps,providers && \
+	poetry run pip install --constraint <(poetry run pip freeze --exclude-editable) \
 		chromadb \
 	 	faiss-cpu \
 		"langchain-openai>=0.2.0" \
@@ -317,7 +318,7 @@ test-unit:
 		echo "Install with: poetry install --with dev"; \
 		echo "Attempting to run anyway (expect failures)..."; \
 		$(PYTEST) tests/unit/test_otel*.py; \
-	fi
+	fi && \
 	$(PYTEST) $(shell ls tests/unit/test_*.py tests/unit/providers/test_*.py | grep -v test_otel)
 # Tests in the e2e folder make use of possibly costly endpoints. They
 # are part of only the less frequently run release tests.

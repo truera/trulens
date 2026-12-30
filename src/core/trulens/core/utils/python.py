@@ -1162,6 +1162,11 @@ class SingletonPerNameMeta(type):
     instance max, there is one max per different `name` argument.
 
     If `name` is never given, reverts to normal singleton behavior.
+
+    A repeated call returns the existing instance without running `__init__`
+    again. If the instance defines `_on_singleton_reinit`, that method is
+    called with the arguments of the repeated call so the class can report
+    arguments it is ignoring.
     """
 
     _singleton_instances = {}
@@ -1187,6 +1192,11 @@ class SingletonPerNameMeta(type):
                 cls.__name__,
                 name,
             )
+            on_reinit = getattr(
+                cls._singleton_instances[k], "_on_singleton_reinit", None
+            )
+            if on_reinit is not None:
+                on_reinit(*args, **kwargs)
         return cls._singleton_instances[k]
 
     @staticmethod
@@ -1214,21 +1224,33 @@ class SingletonPerNameMeta(type):
 
     @staticmethod
     def delete_singleton(
-        obj: Type[SingletonPerNameMeta], name: Optional[str] = None
+        obj: Union[Type[Any], Any], name: Optional[str] = None
     ):
         """
         Delete the singleton instance. Can be used for testing to create another
         singleton.
         """
-        cls_name = (
-            getattr(obj.__class__, "__name__")
-            if hasattr(obj.__class__, "__name__")
-            else None
-        )
-        k = cls_name, name
-        if k in SingletonPerNameMeta._singleton_instances:
-            del SingletonPerNameMeta._singleton_instances[k]
-        else:
+        cls = obj if isinstance(obj, type) else obj.__class__
+        target_key_prefix = f"{cls.__module__}.{cls.__name__}"
+
+        deleted = False
+        for k in list(SingletonPerNameMeta._singleton_instances.keys()):
+            if k[0] == target_key_prefix:
+                if name is None or k[1] == name:
+                    inst = SingletonPerNameMeta._singleton_instances[k]
+                    # If the singleton holds an active OTEL exporter (e.g. TruSession),
+                    # disable it to prevent background export threads and telemetry leaks
+                    # across parallel test workers.
+                    if (
+                        hasattr(inst, "experimental_otel_exporter")
+                        and inst.experimental_otel_exporter is not None
+                        and hasattr(inst.experimental_otel_exporter, "disable")
+                    ):
+                        inst.experimental_otel_exporter.disable()
+                    del SingletonPerNameMeta._singleton_instances[k]
+                    deleted = True
+
+        if not deleted:
             logger.warning("Instance %s not found:", obj)
 
 

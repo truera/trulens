@@ -51,6 +51,7 @@ import time
 from typing import (
     Any,
     Dict,
+    Iterable,
     List,
     Mapping,
     Optional,
@@ -64,6 +65,8 @@ import pandas as pd
 from trulens.core.feedback.selector import Selector
 from trulens.core.metric.metric import Metric
 from trulens.core.metric.metric import SkipEval
+from trulens.core.schema import feedback as feedback_schema
+from trulens.core.utils import constants as constants_utils
 from trulens.core.utils import threading as threading_utils
 
 logger = logging.getLogger(__name__)
@@ -73,6 +76,23 @@ Row = Mapping[str, Any]
 
 # Accepted dataset input types.
 DatasetLike = Union[pd.DataFrame, Sequence[Row]]
+
+
+def _is_missing_value(value: Any) -> bool:
+    """Whether a cell value is a scalar missing value.
+
+    `None`, `NaN`, `pd.NA` and `pd.NaT` count as missing. A DataFrame stores a
+    missing cell as `NaN` (or `pd.NaT`) rather than `None`, so this keeps
+    `ignore_none_values` working for DataFrame input. A 0-d numpy array holding
+    `NaN` is missing too. Containers such as lists are never missing, even when
+    they hold `NaN` items.
+    """
+    if value is None:
+        return True
+    if isinstance(value, np.ndarray):
+        # `np.ndim` would also cover this, but it raises on ragged lists.
+        return value.ndim == 0 and bool(pd.isna(value))
+    return pd.api.types.is_scalar(value) and bool(pd.isna(value))
 
 
 class BatchEvaluator:
@@ -143,23 +163,30 @@ class BatchEvaluator:
                     "argument."
                 )
 
-    def _unique_metric_names(self) -> List[str]:
-        """Return metric names, disambiguating duplicates by suffixing an index.
+    def _unique_metric_names(
+        self, existing_columns: Iterable[str] = ()
+    ) -> List[str]:
+        """Return metric names whose result columns do not collide.
 
         The first occurrence of a name keeps the bare name; subsequent
         duplicates get `_1`, `_2`, ... suffixes (e.g. two metrics named
         `overlap` produce columns `overlap` and `overlap_1`). This keeps the
-        common case of unique names free of suffixes.
+        common case of unique names free of suffixes. All three result columns
+        must also be distinct from dataset columns and earlier metric columns.
         """
         names: List[str] = []
+        used_columns = set(existing_columns)
         seen: Dict[str, int] = {}
         for metric in self.metrics:
-            name = metric.name
-            if name in seen:
-                seen[name] += 1
-                name = f"{name}_{seen[metric.name]}"
-            else:
-                seen[name] = 0
+            suffix = seen.get(metric.name, 0)
+            while True:
+                name = f"{metric.name}_{suffix}" if suffix else metric.name
+                columns = {name, f"{name}_explanation", f"{name}_latency"}
+                if not used_columns.intersection(columns):
+                    break
+                suffix += 1
+            seen[metric.name] = suffix + 1
+            used_columns.update(columns)
             names.append(name)
         return names
 
@@ -189,9 +216,12 @@ class BatchEvaluator:
 
         if column_map:
             for row in rows:
-                for src, dst in column_map.items():
-                    if src in row:
-                        row[dst] = row[src]
+                # Read every source before any destination overwrites it.
+                row.update({
+                    dst: row[src]
+                    for src, dst in column_map.items()
+                    if src in row
+                })
 
         return rows
 
@@ -223,9 +253,9 @@ class BatchEvaluator:
                     f"row. Available columns: {sorted(row.keys())}."
                 )
             value = row[column]
-            if value is None and selector.ignore_none_values:
+            if selector.ignore_none_values and _is_missing_value(value):
                 raise SkipEval(
-                    reason=f"column {column!r} is None", metric=metric
+                    reason=f"column {column!r} is {value!r}", metric=metric
                 )
             if isinstance(value, list) and not selector.collect_list:
                 arg_values[arg_name] = list(value)
@@ -251,7 +281,12 @@ class BatchEvaluator:
             return None, {"skipped": str(e)}, time.time() - start
 
         arg_names = list(arg_values.keys())
-        combinations = itertools.product(*(arg_values[a] for a in arg_names))
+        candidates = [arg_values[a] for a in arg_names]
+        if metric.combinations == feedback_schema.FeedbackCombinations.ZIP:
+            # Pair list items by position, as `Metric.aggregate` documents.
+            combinations = zip(*candidates)
+        else:
+            combinations = itertools.product(*candidates)
 
         scores: List[Any] = []
         explanations: List[Any] = []
@@ -302,6 +337,20 @@ class BatchEvaluator:
     ) -> Tuple[Any, Optional[str]]:
         """Aggregate one or more metric scores using the metric's aggregator.
 
+        Before aggregating, scores equal to `UNPARSABLE_SCORE` (-1.0) are
+        filtered out. This sentinel value is returned by LLM providers when
+        their response contains no parseable score (e.g. the model refused to
+        answer or the output did not match the expected format). Excluding
+        sentinels ensures that a single judge failure does not dilute the
+        aggregate of the remaining valid scores — for example,
+        ``[1.0, 1.0, -1.0]`` aggregates to ``1.0``, not ``0.33``.
+
+        If *every* score is a sentinel (i.e. all judges failed to produce a
+        parseable score), no valid aggregate can be formed. In that case the
+        method returns `UNPARSABLE_SCORE` itself paired with an error string
+        describing how many scores were unparseable, so the failure is visible
+        in the result row rather than silently producing a misleading number.
+
         Returns:
             A tuple of (aggregate, error). `error` is `None` on success. If a
             user-configured aggregator raises, the aggregate is `float("nan")`
@@ -315,6 +364,26 @@ class BatchEvaluator:
                 per-item evaluation and should fail loudly rather than yield
                 a silent `NaN`.
         """
+        parsable = [s for s in scores if s != constants_utils.UNPARSABLE_SCORE]
+        if not parsable:
+            n = len(scores)
+            return constants_utils.UNPARSABLE_SCORE, (
+                f"All {n} score(s) for metric {metric.name!r} were "
+                f"unparsable (sentinel {constants_utils.UNPARSABLE_SCORE}); "
+                "no valid score to aggregate."
+            )
+        if len(parsable) < len(scores):
+            n_dropped = len(scores) - len(parsable)
+            logger.warning(
+                "Metric %r: dropping %d unparsable score(s) (sentinel %s) "
+                "before aggregation; %d valid score(s) remain.",
+                metric.name,
+                n_dropped,
+                constants_utils.UNPARSABLE_SCORE,
+                len(parsable),
+            )
+        scores = parsable
+
         if len(scores) == 1:
             return scores[0], None
         agg = metric.agg if metric.agg is not None else np.mean
@@ -352,7 +421,8 @@ class BatchEvaluator:
             column_map: Optional mapping from dataset column name to the column
                 name referenced by the selectors, applied before evaluation.
                 For example, ``{"user_question": "query"}`` makes a
-                ``user_question`` column available as ``query``.
+                ``user_question`` column available as ``query``. All sources
+                are read from the original row before assigning destinations.
 
         Returns:
             A pandas DataFrame with one row per input row. The original columns
@@ -360,7 +430,8 @@ class BatchEvaluator:
             ``M`` (the score), ``M_explanation`` (metadata/reasons), and
             ``M_latency`` (evaluation time in seconds). If multiple metrics
             share a name, the first keeps the bare name and subsequent ones
-            are suffixed ``_1``, ``_2``, and so on.
+            are suffixed ``_1``, ``_2``, and so on. Suffixes also avoid collisions
+            with dataset columns and other metrics' explanation/latency columns.
 
         Note:
             The results exist only in the returned DataFrame; nothing is
@@ -369,7 +440,17 @@ class BatchEvaluator:
             persist evaluations of pre-collected data.
         """
         rows = self._normalize_rows(data, column_map=column_map)
-        metric_names = self._unique_metric_names()
+        if not rows and isinstance(data, pd.DataFrame):
+            columns = list(dict.fromkeys(data.columns))
+            if column_map:
+                for src, dst in column_map.items():
+                    if src in data.columns and dst not in columns:
+                        columns.append(dst)
+        else:
+            columns = list(
+                dict.fromkeys(column for row in rows for column in row)
+            )
+        metric_names = self._unique_metric_names(columns)
 
         # Pre-allocate the result grid so out-of-order completion is fine.
         n_rows = len(rows)
@@ -409,7 +490,7 @@ class BatchEvaluator:
             explanations[metric_idx][row_idx] = explanation
             latencies[metric_idx][row_idx] = latency
 
-        result_df = pd.DataFrame(rows)
+        result_df = pd.DataFrame(rows, columns=columns)
         for metric_idx, name in enumerate(metric_names):
             result_df[name] = scores[metric_idx]
             result_df[f"{name}_explanation"] = explanations[metric_idx]

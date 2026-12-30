@@ -1,16 +1,22 @@
-from concurrent.futures import as_completed
+import logging
 from typing import Any, List
 
 from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStoreRetriever
 from trulens.core.feedback import feedback as core_feedback
+from trulens.core.guardrails import base as guardrails_base
 from trulens.core.utils import serial as serial_utils
 from trulens.core.utils import threading as threading_utils
+
+logger = logging.getLogger(__name__)
 
 
 class WithFeedbackFilterDocuments(VectorStoreRetriever):
     """A VectorStoreRetriever that filters documents using a minimum threshold
     on a feedback function before returning them.
+
+    Unparsable or non-finite feedback scores exclude the affected document
+    and log a warning, matching the core context filter.
 
     Args:
         feedback: use this feedback function to score each document.
@@ -81,24 +87,32 @@ class WithFeedbackFilterDocuments(VectorStoreRetriever):
         # Get relevant docs using super class:
         docs = super()._get_relevant_documents(query, run_manager=run_manager)
 
-        # Evaluate the filter on each, in parallel.
+        # Evaluate the filter on each, in parallel. Results are read back in
+        # retrieval order so the kept documents keep the retriever's ranking.
         with threading_utils.ThreadPoolExecutor(
             max_workers=max(1, len(docs))
         ) as ex:
-            future_to_doc = {
+            futures = [
                 ex.submit(
                     lambda doc=doc: self.feedback(query, doc.page_content)
-                ): doc
+                )
                 for doc in docs
-            }
+            ]
             filtered = []
-            for future in as_completed(future_to_doc):
-                doc = future_to_doc[future]
+            for doc, future in zip(docs, futures):
                 result = future.result()
                 if not isinstance(result, float):
                     raise TypeError(
                         "Guardrails can only be used with feedback functions that return a float."
                     )
+                try:
+                    guardrails_base._validate_feedback_score(result)
+                except ValueError:
+                    logger.warning(
+                        "Excluding document with invalid guardrail score %r.",
+                        result,
+                    )
+                    continue
                 if (
                     self.feedback.higher_is_better and result > self.threshold
                 ) or (
