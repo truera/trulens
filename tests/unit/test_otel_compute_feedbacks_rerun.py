@@ -170,3 +170,56 @@ class TestComputeFeedbacksRerun(OtelTestCase):
         TruSession().force_flush()
         self.assertEqual(num_events, len(self._get_events()))
         self.assertEqual(1, len(calls))
+
+    def test_retrieve_feedback_results_does_not_rerun_finished_evals(
+        self,
+    ) -> None:
+        # retrieve_feedback_results asks the evaluator to compute_now for the
+        # requested records. That path used to hand compute_feedbacks only the
+        # spans under RECORD_ROOT. EVAL_ROOT spans live in their own traces, so
+        # the already-computed check never saw them and the judge ran again.
+        calls = []
+        greet, tru_app = self._create_greeter([
+            self._record_input_metric("input_metric", calls)
+        ])
+        with tru_app as recording:
+            greet("Kojikun")
+        record_id = recording.get().record_id
+        TruSession().force_flush()
+
+        tru_app.retrieve_feedback_results(record_ids=[record_id], timeout=60)
+        TruSession().force_flush()
+        self.assertEqual(["Kojikun"], calls)
+        first_eval_roots = self._get_eval_root_record_ids()
+        self.assertEqual([record_id], first_eval_roots)
+
+        tru_app.retrieve_feedback_results(record_ids=[record_id], timeout=60)
+        TruSession().force_flush()
+        self.assertEqual(["Kojikun"], calls)
+        self.assertEqual(first_eval_roots, self._get_eval_root_record_ids())
+
+    def test_new_app_instance_does_not_rerun_finished_evals(self) -> None:
+        # A new process starts with an empty evaluator cache, so every old
+        # record looks unprocessed. Finished evals must still be skipped.
+        calls = []
+        greet, tru_app = self._create_greeter([
+            self._record_input_metric("input_metric", calls)
+        ])
+        with tru_app as recording:
+            greet("Kojikun")
+        record_id = recording.get().record_id
+        TruSession().force_flush()
+        tru_app.retrieve_feedback_results(record_ids=[record_id], timeout=60)
+        TruSession().force_flush()
+        self.assertEqual(["Kojikun"], calls)
+        tru_app.stop_evaluator()
+
+        restart_calls = []
+        _, restarted = self._create_greeter([
+            self._record_input_metric("input_metric", restart_calls)
+        ])
+        restarted.retrieve_feedback_results(record_ids=[record_id], timeout=60)
+        TruSession().force_flush()
+        self.assertEqual([], restart_calls)
+        self.assertEqual([record_id], self._get_eval_root_record_ids())
+        restarted.stop_evaluator()

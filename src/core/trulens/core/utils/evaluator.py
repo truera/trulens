@@ -246,6 +246,56 @@ class Evaluator:
             q.extend(span_id_to_children.get(span_id, []))
         return pd.DataFrame(ret)
 
+    @staticmethod
+    def _is_eval_span(event: pd.Series) -> bool:
+        attrs = event.get("record_attributes")
+        if not isinstance(attrs, dict):
+            return False
+        return attrs.get(SpanAttributes.SPAN_TYPE) in {
+            SpanAttributes.SpanType.EVAL,
+            SpanAttributes.SpanType.EVAL_ROOT,
+        }
+
+    def _with_prior_eval_spans(
+        self,
+        record_events: pd.DataFrame,
+        events_under_record_root: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Keep prior EVAL_ROOT spans with the record-root tree.
+
+        EVAL_ROOT spans are written on their own traces, so they are not
+        descendants of RECORD_ROOT. ``compute_feedbacks`` uses those spans to
+        skip inputs that already have a score; dropping them makes every
+        ``compute_now`` / restart re-run finished judges.
+        """
+        if (
+            events_under_record_root is None
+            or len(events_under_record_root) == 0
+        ):
+            return events_under_record_root
+        eval_rows = [
+            event
+            for _, event in record_events.iterrows()
+            if self._is_eval_span(event)
+        ]
+        if not eval_rows:
+            return events_under_record_root
+        return pd.concat(
+            [events_under_record_root, pd.DataFrame(eval_rows)],
+            ignore_index=True,
+        )
+
+    @staticmethod
+    def _record_tree_event_count(events: pd.DataFrame) -> int:
+        """Count record-tree spans, ignoring eval spans attached for dedup."""
+        if events is None or len(events) == 0:
+            return 0
+        count = 0
+        for _, event in events.iterrows():
+            if not Evaluator._is_eval_span(event):
+                count += 1
+        return count
+
     def _get_record_id_to_unprocessed_events(
         self,
         record_ids: Optional[List[str]],
@@ -305,11 +355,15 @@ class Evaluator:
             record_id,
             events_under_record_root,
         ) in record_id_to_events_under_record_root.items():
+            events_for_compute = self._with_prior_eval_spans(
+                events.loc[record_id_to_events.groups[record_id]],
+                events_under_record_root,
+            )
             if force:
                 # Force path: return events regardless of bookkeeping.
                 # Duplicate evaluation is prevented downstream by
                 # _remove_already_computed_feedbacks in computer.py.
-                ret[record_id] = events_under_record_root
+                ret[record_id] = events_for_compute
                 continue
             count = len(events_under_record_root)
             # On the automatic path, also skip records that were
@@ -320,7 +374,7 @@ class Evaluator:
                 record_id not in self._record_id_to_event_count
                 or count > self._record_id_to_event_count[record_id]
             ):
-                ret[record_id] = events_under_record_root
+                ret[record_id] = events_for_compute
         return ret
 
     def _compute_feedbacks(
@@ -412,7 +466,9 @@ class Evaluator:
                 finally:
                     if token is not None:
                         ingest_eval_active.reset(token)
-                    self._record_id_to_event_count[record_id] = len(events)
+                    self._record_id_to_event_count[record_id] = (
+                        self._record_tree_event_count(events)
+                    )
                     TruSession().force_flush()
                 if in_evaluator_thread and self._stop_event.is_set():
                     break
