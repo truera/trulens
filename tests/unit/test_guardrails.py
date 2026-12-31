@@ -193,3 +193,27 @@ class TestAsyncGuardrailDecorators(unittest.IsolatedAsyncioTestCase):
 
         filtered = await retrieve("example query")
         self.assertEqual(set(filtered), {"context1", "context2"})
+
+    async def test_context_filter_async_generator_return(self):
+        # Regression for @greglum's edge case on #3245: when the async function
+        # returns a one-shot iterator (generator or map), materializing contexts
+        # before scoring prevents silent data loss from double consumption.
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_high, threshold, "query")
+        async def retrieve(query: str):
+            return (c for c in ["context1", "context2"])
+
+        filtered = await retrieve("example query")
+        self.assertEqual(set(filtered), {"context1", "context2"})
+
+    async def test_context_filter_async_map_return(self):
+        # Same edge case with a map object (also one-shot).
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_high, threshold, "query")
+        async def retrieve(query: str):
+            return map(lambda c: c, ["context1", "context2"])
+
+        filtered = await retrieve("example query")
+        self.assertEqual(set(filtered), {"context1", "context2"})

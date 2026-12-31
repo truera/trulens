@@ -134,6 +134,9 @@ class context_filter:
             async def wrapper(*args, **kwargs):
                 bindings = sig.bind(*args, **kwargs)
                 contexts = await func(*args, **kwargs)
+                # Materialize once: `contexts` may be a one-shot iterator (a generator
+                # or `map` object), and consuming it below would leave nothing to zip.
+                contexts = list(contexts)
                 guardrail_name = getattr(self.feedback, "name", func.__name__)
                 prompt_value = bindings.arguments[self.keyword_for_prompt]
 
