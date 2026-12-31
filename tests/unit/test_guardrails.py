@@ -109,3 +109,111 @@ class TestGuardrailDecorators(unittest.TestCase):
 
         result = chat("example prompt")
         self.assertEqual(result, "Response")
+
+
+class TestAsyncGuardrailDecorators(unittest.IsolatedAsyncioTestCase):
+    """Regression tests for #3230: async-decorated functions must be awaited.
+
+    Before the fix the decorators called ``func(...)`` synchronously, so an
+    ``async def`` produced an un-awaited coroutine: ``block_output`` scored the
+    coroutine object (letting unsafe answers through) and ``block_input`` /
+    ``context_filter`` raised ``TypeError``.
+    """
+
+    async def test_block_output_async_scores_the_answer_not_the_coroutine(self):
+        # Scores the literal text: "unsafe" -> 0.0, anything else -> 1.0. If the
+        # decorator scored the coroutine (the #3230 bug) instead of the awaited
+        # answer, str(coroutine) contains no "unsafe" and would wrongly score
+        # 1.0 and let the unsafe answer through.
+        def judge(text) -> float:
+            return 0.0 if "unsafe" in str(text) else 1.0
+
+        @block_output(
+            Metric(implementation=judge), threshold=0.5, return_value="blocked"
+        )
+        async def chat(prompt: str) -> str:
+            return "unsafe answer"
+
+        result = await chat("hi")
+        self.assertEqual(result, "blocked")
+
+    async def test_block_output_async_passes_safe_answer(self):
+        def judge(text) -> float:
+            return 0.0 if "unsafe" in str(text) else 1.0
+
+        @block_output(
+            Metric(implementation=judge), threshold=0.5, return_value="blocked"
+        )
+        async def chat(prompt: str) -> str:
+            return "safe answer"
+
+        result = await chat("hi")
+        self.assertEqual(result, "safe answer")
+
+    async def test_block_input_async_blocked_returns_value(self):
+        threshold = 0.5
+
+        @block_input(
+            f_dummy_feedback_low, threshold, "query", return_value="blocked"
+        )
+        async def generate_completion(query: str) -> str:
+            return "Completion"
+
+        result = await generate_completion("example query")
+        self.assertEqual(result, "blocked")
+
+    async def test_block_input_async_passes(self):
+        threshold = 0.5
+
+        @block_input(
+            f_dummy_feedback_high, threshold, "query", return_value="blocked"
+        )
+        async def generate_completion(query: str) -> str:
+            return "Completion"
+
+        result = await generate_completion("example query")
+        self.assertEqual(result, "Completion")
+
+    async def test_context_filter_async_excludes_low_relevance(self):
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_low, threshold, "query")
+        async def retrieve(query: str) -> list:
+            return ["context1", "context2"]
+
+        filtered = await retrieve("example query")
+        self.assertEqual(filtered, [])
+
+    async def test_context_filter_async_keeps_high_relevance(self):
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_high, threshold, "query")
+        async def retrieve(query: str) -> list:
+            return ["context1", "context2"]
+
+        filtered = await retrieve("example query")
+        self.assertEqual(set(filtered), {"context1", "context2"})
+
+    async def test_context_filter_async_generator_return(self):
+        # Regression for @greglum's edge case on #3245: when the async function
+        # returns a one-shot iterator (generator or map), materializing contexts
+        # before scoring prevents silent data loss from double consumption.
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_high, threshold, "query")
+        async def retrieve(query: str):
+            return (c for c in ["context1", "context2"])
+
+        filtered = await retrieve("example query")
+        self.assertEqual(set(filtered), {"context1", "context2"})
+
+    async def test_context_filter_async_map_return(self):
+        # Same edge case with a map object (also one-shot).
+        threshold = 0.5
+
+        @context_filter(f_dummy_context_relevance_high, threshold, "query")
+        async def retrieve(query: str):
+            return map(lambda c: c, ["context1", "context2"])
+
+        filtered = await retrieve("example query")
+        self.assertEqual(set(filtered), {"context1", "context2"})
