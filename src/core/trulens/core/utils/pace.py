@@ -66,8 +66,11 @@ class Pace(BaseModel):
     _lock: Lock = PrivateAttr(default_factory=Lock)
     """Thread Lock to ensure mark method details run only one at a time."""
 
-    _alock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
-    """Asyncio Lock to ensure amark method details run only one at a time."""
+    _alock: Optional[asyncio.Lock] = PrivateAttr(default=None)
+    """Asyncio Lock of `_alock_loop`, made on the first `amark`."""
+
+    _alock_loop: Optional[asyncio.AbstractEventLoop] = PrivateAttr(default=None)
+    """Event loop the above lock belongs to."""
 
     model_config: ClassVar[pydantic.ConfigDict] = pydantic.ConfigDict(
         arbitrary_types_allowed=True
@@ -104,8 +107,6 @@ class Pace(BaseModel):
                 "Increase `seconds_per_period` or `marks_per_second` (or both)."
             )
 
-        self._ensure_event_loop_exists()
-
         super().__init__(
             *args,
             seconds_per_period=seconds_per_period,
@@ -115,13 +116,24 @@ class Pace(BaseModel):
             **kwargs,
         )
 
-    @staticmethod
-    def _ensure_event_loop_exists():
-        try:
-            asyncio.get_event_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+    def _alock_for_running_loop(self) -> asyncio.Lock:
+        """The asyncio lock for the event loop that is running now.
+
+        `asyncio.Lock` binds itself to the first loop that makes one of its
+        callers wait and raises `RuntimeError` for any other loop afterwards. A
+        `Pace` outlives event loops (it lives on an endpoint while
+        `asyncio.run` builds a fresh loop per call), so the lock follows the
+        running loop instead of being made once, outside one, in `__init__`.
+
+        One loop is kept at a time, so two loops in two threads calling
+        `amark` at once are not supported.
+        """
+        loop = asyncio.get_running_loop()
+        if self._alock is None or self._alock_loop is not loop:
+            self._alock = asyncio.Lock()
+            self._alock_loop = loop
+
+        return self._alock
 
     async def amark(self) -> float:
         """Return in appropriate pace.
@@ -130,7 +142,7 @@ class Pace(BaseModel):
         seconds since last mark returned.
         """
 
-        async with self._alock:
+        async with self._alock_for_running_loop():
             while len(self.mark_expirations) >= self.max_marks:
                 delay = (
                     self.mark_expirations[0] - datetime.now()
